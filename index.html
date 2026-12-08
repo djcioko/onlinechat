@@ -21,6 +21,7 @@
   .guest-card.focused{position:fixed;inset:12px;width:auto;height:auto;z-index:30;border:3px solid #4ade80;border-radius:14px;background:#000}
   .guest-tile{width:100%;height:100%;object-fit:cover;display:block}
   .guest-fs-btn{position:absolute;top:4px;right:4px;min-height:26px;padding:2px 6px;border-radius:6px;border:1px solid rgba(255,255,255,.45);background:rgba(7,16,24,.82);color:#fff;font-size:12px;font-weight:bold;line-height:1;cursor:pointer;z-index:2}
+  .guest-close-btn{position:absolute;bottom:4px;right:4px;min-height:26px;padding:2px 7px;border-radius:6px;border:1px solid rgba(255,114,98,.75);background:rgba(193,57,43,.9);color:#fff;font-size:12px;font-weight:bold;line-height:1;cursor:pointer;z-index:3}
   .controls,.tools{display:grid;grid-template-columns:repeat(2,minmax(120px,1fr));gap:8px;width:100%;max-width:440px}
   button{min-height:44px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:13px;font-weight:bold;cursor:pointer;padding:8px 10px}
   button.alt{background:#184a6e}
@@ -215,7 +216,7 @@
 
     if (!alreadyFocused) {
       card.classList.add("focused");
-      btn.textContent = "✕";
+      btn.textContent = "−";
       try {
         if (card.requestFullscreen) {
           await card.requestFullscreen();
@@ -234,10 +235,25 @@
     }
   }
 
+  function closeGuestManually(call) {
+    removeGuestTile(call);
+    activeCalls.delete(call);
+    try { call.close(); } catch (_) {}
+    refreshCounters();
+  }
+
   function removeGuestTile(call) {
     const entry = guestEntriesByCall.get(call);
     if (entry) {
-      try { entry.tile.srcObject = null; } catch (_) {}
+      try {
+        const ms = entry.tile.srcObject;
+        if (ms && typeof ms.getTracks === "function") {
+          ms.getTracks().forEach((tr) => {
+            try { tr.stop(); } catch (_) {}
+          });
+        }
+        entry.tile.srcObject = null;
+      } catch (_) {}
       entry.card.remove();
       guestEntriesByCall.delete(call);
     }
@@ -245,10 +261,8 @@
   }
 
   function clearAllGuestTiles() {
-    for (const [call, entry] of guestEntriesByCall.entries()) {
-      try { entry.tile.srcObject = null; } catch (_) {}
-      entry.card.remove();
-      guestEntriesByCall.delete(call);
+    for (const [call] of guestEntriesByCall.entries()) {
+      removeGuestTile(call);
     }
     refreshCounters();
   }
@@ -277,11 +291,22 @@
         toggleGuestFullscreen(card, fsBtn, tile);
       });
 
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "guest-close-btn";
+      closeBtn.title = "Închide fereastra invitat";
+      closeBtn.textContent = "✕";
+      closeBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        closeGuestManually(call);
+      });
+
       card.appendChild(tile);
       card.appendChild(fsBtn);
+      card.appendChild(closeBtn);
       guestsContainer.appendChild(card);
 
-      entry = { card, tile, fsBtn };
+      entry = { card, tile, fsBtn, closeBtn };
       guestEntriesByCall.set(call, entry);
     }
 
