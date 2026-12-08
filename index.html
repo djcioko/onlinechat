@@ -228,7 +228,7 @@
       tile = document.createElement("video");
       tile.className = "guest-tile";
       tile.autoplay = true;
-      tile.playsinline = true;
+      tile.playsInline = true;
       guestsContainer.appendChild(tile);
       guestTilesByCall.set(call, tile);
     }
@@ -370,30 +370,20 @@
   }
 
   async function requestCameraStream() {
-    const isLand = window.innerWidth > window.innerHeight;
-    const preferred = {
-      video: {
-        facingMode: { ideal: facingMode },
-        width: { ideal: isLand ? 1280 : 720 },
-        height: { ideal: isLand ? 720 : 1280 }
-      },
-      audio: { echoCancellation: true, noiseSuppression: true }
-    };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("Browserul nu suportă getUserMedia sau pagina nu este pe HTTPS.");
+    }
 
     try {
-      return await navigator.mediaDevices.getUserMedia(preferred);
+      return await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facingMode },
+        audio: true
+      });
     } catch (_) {
-      try {
-        return await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facingMode } },
-          audio: true
-        });
-      } catch (__) {
-        return await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: true
-        });
-      }
+      return await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: true
+      });
     }
   }
 
@@ -442,8 +432,9 @@
   async function startLive() {
     try {
       peerBadge.textContent = "Peer: pornire...";
-      isRunning = true;
+      infoText.textContent = "Se pornește camera și microfonul...";
       await captureCamera();
+      isRunning = true;
       ensurePipeline();
       if (!rafId) rafId = requestAnimationFrame(renderFrame);
 
@@ -494,7 +485,7 @@
     } catch (err) {
       isRunning = false;
       peerBadge.textContent = "Peer: eroare cameră";
-      infoText.textContent = "Nu s-a putut porni camera/microfonul: " + (err?.name || "") + " - " + (err?.message || err);
+      infoText.textContent = "Eroare cameră (" + (err?.name || "Error") + "): " + (err?.message || err);
       setUiLive(false);
     }
   }
@@ -575,4 +566,17 @@
     bgVideoElem.muted = true;
     bgVideoElem.play().catch(() => {});
     customBgVideo = bgVideoElem;
-    bgMode
+    bgMode = "video";
+    markBgButton(btnUploadVideo);
+  });
+
+  window.addEventListener("resize", syncSizes);
+  window.addEventListener("orientationchange", syncSizes);
+  btnStart.addEventListener("click", startLive);
+  btnFlip.addEventListener("click", flipCamera);
+  btnStop.addEventListener("click", stopLive);
+  window.addEventListener("beforeunload", stopLive);
+})();
+</script>
+</body>
+</html>
