@@ -88,6 +88,8 @@
   const ctx = stageCanvas.getContext("2d", { alpha: false });
   const personLayer = document.createElement("canvas");
   const pctx = personLayer.getContext("2d");
+  const maskLayer = document.createElement("canvas");
+  const mctx = maskLayer.getContext("2d");
   const guestVideo = document.getElementById("guestVideo");
 
   const btnStart = document.getElementById("btnStart");
@@ -119,7 +121,7 @@
   let audioSrcNode = null;
   let drawTimer = null;
 
-  let bgMode = "club"; // "club" | "foto" | "video"
+  let bgMode = "club";
   let customBgImage = null;
   let customBgVideo = null;
 
@@ -233,12 +235,20 @@
     if (personLayer.width !== w || personLayer.height !== h) {
       personLayer.width = w;
       personLayer.height = h;
+      maskLayer.width = w;
+      maskLayer.height = h;
     }
+
+    mctx.clearRect(0, 0, w, h);
+    mctx.save();
+    mctx.filter = "blur(3px)";
+    mctx.drawImage(mask, 0, 0, w, h);
+    mctx.restore();
 
     pctx.clearRect(0, 0, w, h);
     drawImageScaled(pctx, rawVideo, w, h, "cover", true);
     pctx.globalCompositeOperation = "destination-in";
-    pctx.drawImage(mask, 0, 0, w, h);
+    pctx.drawImage(maskLayer, 0, 0, w, h);
     pctx.globalCompositeOperation = "source-over";
     ctx.drawImage(personLayer, 0, 0, w, h);
   }
