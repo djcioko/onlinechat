@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<title>ONLINECHAT — EMISIE LIVE</title>
+<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{min-height:100vh;background:#071018;color:#eaf6ff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;gap:14px}
+  .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
+  .badge{padding:6px 12px;border-radius:20px;font-size:13px;background:#0f2636;border:1px solid #2b5c7d}
+  .badge.live{background:#c1392b;border-color:#ff7262;color:#fff;font-weight:bold}
+  .box{width:100%;max-width:420px;aspect-ratio:9/16;background:#000;border-radius:14px;overflow:hidden;border:1px solid #2b5c7d}
+  video{width:100%;height:100%;object-fit:cover;display:block}
+  .controls{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;width:100%;max-width:420px}
+  button{flex:1;min-width:130px;min-height:46px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
+  button.stop{background:#c1392b}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .info{font-size:12px;color:#9bb6c9;text-align:center;max-width:420px;word-break:break-all}
+</style>
+</head>
+<body>
+  <div class="top">
+    <span class="badge" id="peerBadge">Peer: oprit</span>
+    <span class="badge" id="liveBadge">OFFLINE</span>
+    <span class="badge">👁 <span id="viewersCount">0</span></span>
+  </div>
+
+  <div class="box">
+    <video id="localVideo" autoplay playsinline muted></video>
+  </div>
+
+  <div class="controls">
+    <button id="btnStart" type="button">📷 Pornește Live</button>
+    <button id="btnStop" type="button" class="stop" disabled>⏹ Oprește</button>
+  </div>
+
+  <div class="info" id="infoText">Room ID: djcioko-onlinechat-live</div>
+
+<script>
+(function () {
+  const ROOM_ID = "djcioko-onlinechat-live";
+
+  const localVideo = document.getElementById("localVideo");
+  const btnStart = document.getElementById("btnStart");
+  const btnStop = document.getElementById("btnStop");
+  const peerBadge = document.getElementById("peerBadge");
+  const liveBadge = document.getElementById("liveBadge");
+  const viewersCount = document.getElementById("viewersCount");
+  const infoText = document.getElementById("infoText");
+
+  let localStream = null;
+  let peer = null;
+  const activeCalls = new Set();
+
+  function refreshViewers() {
+    viewersCount.textContent = String(activeCalls.size);
+  }
+
+  function setUiLive(isLive) {
+    liveBadge.textContent = isLive ? "ON AIR LIVE" : "OFFLINE";
+    liveBadge.classList.toggle("live", isLive);
+    btnStart.disabled = isLive;
+    btnStop.disabled = !isLive;
+  }
+
+  async function startLive() {
+    try {
+      peerBadge.textContent = "Peer: pornire...";
+      localStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 720 }, height: { ideal: 1280 } },
+        audio: { echoCancellation: true, noiseSuppression: true }
+      });
+
+      localVideo.srcObject = localStream;
+
+      peer = new Peer(ROOM_ID, { debug: 1 });
+
+      peer.on("open", (id) => {
+        peerBadge.textContent = "Peer: conectat (" + id + ")";
+        setUiLive(true);
+        infoText.textContent = "Emiti live pe ID: " + id;
+      });
+
+      peer.on("call", (call) => {
+        if (!localStream) return;
+        call.answer(localStream);
+        activeCalls.add(call);
+        refreshViewers();
+
+        const cleanupCall = () => {
+          activeCalls.delete(call);
+          refreshViewers();
+        };
+        call.on("close", cleanupCall);
+        call.on("error", cleanupCall);
+      });
+
+      peer.on("error", (err) => {
+        peerBadge.textContent = "Peer: eroare";
+        infoText.textContent = "Eroare PeerJS: " + (err?.type || err?.message || err);
+      });
+    } catch (err) {
+      peerBadge.textContent = "Peer: eroare cameră";
+      infoText.textContent = "Nu s-a putut porni camera/microfonul: " + (err?.message || err);
+      stopLive();
+    }
+  }
+
+  function stopLive() {
+    for (const call of [...activeCalls]) {
+      try { call.close(); } catch (_) {}
+      activeCalls.delete(call);
+    }
+    refreshViewers();
+
+    if (localStream) {
+      for (const track of localStream.getTracks()) {
+        try { track.stop(); } catch (_) {}
+      }
+      localStream = null;
+    }
+    localVideo.srcObject = null;
+
+    if (peer) {
+      try { peer.destroy(); } catch (_) {}
+      peer = null;
+    }
+
+    peerBadge.textContent = "Peer: oprit";
+    setUiLive(false);
+    infoText.textContent = "Transmisia este oprită. Room ID: " + ROOM_ID;
+  }
+
+  btnStart.addEventListener("click", startLive);
+  btnStop.addEventListener("click", stopLive);
+  window.addEventListener("beforeunload", stopLive);
+})();
+</script>
+</body>
+</html>
