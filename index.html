@@ -112,6 +112,7 @@
   let aiCutActive = false;
   let mpBusy = false;
   let selfieSegmentation = null;
+  let latestMask = null;
 
   let audioCtx = null;
   let audioDest = null;
@@ -149,9 +150,9 @@
 
   let clubBgCanvas = createClubBg(720, 1280);
 
-  function markBgButton(activeId) {
+  function markBgButton(activeBtn) {
     [btnBgClub, btnUploadFoto, btnUploadVideo].forEach((b) => b.classList.remove("on"));
-    if (activeId) activeId.classList.add("on");
+    if (activeBtn) activeBtn.classList.add("on");
   }
 
   function isScreenLandscape() {
@@ -184,38 +185,35 @@
     }
   }
 
-  function drawFittedVideo(targetCtx, w, h) {
-    const vidRatio = rawVideo.videoWidth / rawVideo.videoHeight;
-    const canvasRatio = w / h;
-    let drawW = w;
-    let drawH = h;
-    let offsetX = 0;
-    let offsetY = 0;
+  function drawImageScaled(targetCtx, src, destW, destH, mode, mirrorSelfie) {
+    const w = src.videoWidth || src.naturalWidth || src.width || 0;
+    const h = src.videoHeight || src.naturalHeight || src.height || 0;
+    if (!w || !h) return;
 
-    if (vidRatio > canvasRatio) {
-      drawH = Math.round(w / vidRatio);
-      offsetY = Math.round((h - drawH) / 2);
-    } else {
-      drawW = Math.round(h * vidRatio);
-      offsetX = Math.round((w - drawW) / 2);
-    }
+    const hRatio = destW / w;
+    const vRatio = destH / h;
+    const ratio = mode === "cover" ? Math.max(hRatio, vRatio) : Math.min(hRatio, vRatio);
+    const drawW = w * ratio;
+    const drawH = h * ratio;
+    const x = (destW - drawW) / 2;
+    const y = (destH - drawH) / 2;
 
     targetCtx.save();
-    if (facingMode === "user") {
-      targetCtx.translate(w, 0);
+    if (mirrorSelfie && facingMode === "user") {
+      targetCtx.translate(destW, 0);
       targetCtx.scale(-1, 1);
-      targetCtx.drawImage(rawVideo, w - offsetX - drawW, offsetY, drawW, drawH);
+      targetCtx.drawImage(src, destW - x - drawW, y, drawW, drawH);
     } else {
-      targetCtx.drawImage(rawVideo, offsetX, offsetY, drawW, drawH);
+      targetCtx.drawImage(src, x, y, drawW, drawH);
     }
     targetCtx.restore();
   }
 
   function drawActiveBackground(w, h) {
     if (bgMode === "video" && customBgVideo && customBgVideo.readyState >= 2) {
-      ctx.drawImage(customBgVideo, 0, 0, w, h);
+      drawImageScaled(ctx, customBgVideo, w, h, "cover", false);
     } else if (bgMode === "foto" && customBgImage && customBgImage.complete) {
-      ctx.drawImage(customBgImage, 0, 0, w, h);
+      drawImageScaled(ctx, customBgImage, w, h, "cover", false);
     } else {
       if (clubBgCanvas.width !== w || clubBgCanvas.height !== h) {
         clubBgCanvas = createClubBg(w, h);
@@ -224,34 +222,37 @@
     }
   }
 
-  function renderSegmentedFrame(mask) {
-    const w = stageCanvas.width;
-    const h = stageCanvas.height;
+  function drawCutPersonOntoStage(w, h, mask) {
     drawActiveBackground(w, h);
     if (rawVideo.readyState < 2 || !rawVideo.videoWidth || !rawVideo.videoHeight) return;
+    if (!mask) {
+      drawImageScaled(ctx, rawVideo, w, h, "cover", true);
+      return;
+    }
 
     if (personLayer.width !== w || personLayer.height !== h) {
       personLayer.width = w;
       personLayer.height = h;
     }
+
     pctx.clearRect(0, 0, w, h);
-    drawFittedVideo(pctx, w, h);
+    drawImageScaled(pctx, rawVideo, w, h, "cover", true);
     pctx.globalCompositeOperation = "destination-in";
     pctx.drawImage(mask, 0, 0, w, h);
     pctx.globalCompositeOperation = "source-over";
-    ctx.drawImage(personLayer, 0, 0);
+    ctx.drawImage(personLayer, 0, 0, w, h);
   }
 
   function initMediaPipe() {
-    if (typeof SelfieSegmentation === "undefined") return;
+    if (selfieSegmentation || typeof SelfieSegmentation === "undefined") return;
     selfieSegmentation = new SelfieSegmentation({
       locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`
     });
-    selfieSegmentation.setOptions({ modelSelection: 1, selfieMode: false });
+    selfieSegmentation.setOptions({ modelSelection: 1, selfieMode: true });
     selfieSegmentation.onResults((results) => {
       mpBusy = false;
-      if (aiCutActive && results.segmentationMask) {
-        renderSegmentedFrame(results.segmentationMask);
+      if (results.segmentationMask) {
+        latestMask = results.segmentationMask;
       }
     });
   }
@@ -289,10 +290,11 @@
               mpBusy = true;
               selfieSegmentation.send({ image: rawVideo }).catch(() => { mpBusy = false; });
             }
+            drawCutPersonOntoStage(targetW, targetH, latestMask);
           } else {
             ctx.fillStyle = "#000";
             ctx.fillRect(0, 0, targetW, targetH);
-            drawFittedVideo(ctx, targetW, targetH);
+            drawImageScaled(ctx, rawVideo, targetW, targetH, "cover", true);
           }
         }
       }, 40);
@@ -346,154 +348,4 @@
     refreshViewers();
 
     const cleanup = () => {
-      activeCalls.delete(call);
-      refreshViewers();
-    };
-    call.on("close", cleanup);
-    call.on("error", cleanup);
-  }
-
-  async function startLive() {
-    try {
-      peerBadge.textContent = "Peer: pornire...";
-      syncStageOrientation();
-      initMediaPipe();
-      ensurePipeline();
-      await captureCamera();
-
-      peer = new Peer(ROOM_ID, PEER_CONFIG);
-
-      peer.on("open", (id) => {
-        peerBadge.textContent = "Peer: conectat (" + id + ")";
-        setUiLive(true);
-        infoText.textContent = "Emiti live pe ID: " + id;
-      });
-
-      peer.on("connection", (conn) => {
-        conn.on("data", (msg) => {
-          if (msg && msg.action === "requestStream" && conn.peer) {
-            sendStreamToPeer(conn.peer);
-          }
-        });
-      });
-
-      peer.on("call", (call) => {
-        if (!broadcastStream) return;
-        call.answer(broadcastStream);
-        activeCalls.add(call);
-        refreshViewers();
-
-        call.on("stream", (guestStream) => {
-          if (guestVideo && guestStream && guestStream.getVideoTracks().length > 0) {
-            guestVideo.srcObject = guestStream;
-            guestVideo.style.display = "block";
-            guestVideo.play().catch(() => {});
-          }
-        });
-
-        const cleanup = () => {
-          hideGuestBox();
-          activeCalls.delete(call);
-          refreshViewers();
-        };
-        call.on("close", cleanup);
-        call.on("error", cleanup);
-      });
-
-      peer.on("error", (err) => {
-        peerBadge.textContent = "Peer: eroare";
-        infoText.textContent = "Eroare PeerJS: " + (err?.type || err?.message || err);
-      });
-    } catch (err) {
-      peerBadge.textContent = "Peer: eroare cameră";
-      infoText.textContent = "Nu s-a putut porni camera/microfonul: " + (err?.message || err);
-      stopLive();
-    }
-  }
-
-  async function flipCamera() {
-    facingMode = facingMode === "user" ? "environment" : "user";
-    try {
-      await captureCamera();
-    } catch (err) {
-      infoText.textContent = "Eroare la schimbarea camerei: " + (err?.message || err);
-    }
-  }
-
-  function stopLive() {
-    clearInterval(drawTimer);
-    drawTimer = null;
-    hideGuestBox();
-
-    for (const call of [...activeCalls]) {
-      try { call.close(); } catch (_) {}
-      activeCalls.delete(call);
-    }
-    refreshViewers();
-
-    if (rawStream) {
-      for (const track of rawStream.getTracks()) {
-        try { track.stop(); } catch (_) {}
-      }
-      rawStream = null;
-    }
-    rawVideo.srcObject = null;
-
-    if (peer) {
-      try { peer.destroy(); } catch (_) {}
-      peer = null;
-    }
-
-    peerBadge.textContent = "Peer: oprit";
-    setUiLive(false);
-    infoText.textContent = "Transmisia este oprită. Room ID: " + ROOM_ID;
-  }
-
-  btnAiCut.addEventListener("click", () => {
-    aiCutActive = !aiCutActive;
-    btnAiCut.textContent = aiCutActive ? "✂️ AI Cut ON" : "✂️ AI Cut OFF";
-    btnAiCut.classList.toggle("on", aiCutActive);
-    if (aiCutActive) initMediaPipe();
-  });
-
-  btnBgClub.addEventListener("click", () => {
-    bgMode = "club";
-    markBgButton(btnBgClub);
-  });
-
-  btnUploadFoto.addEventListener("click", () => fileFoto.click());
-  fileFoto.addEventListener("change", (e) => {
-    const f = e.target.files && e.target.files[0];
-    if (!f) return;
-    const img = new Image();
-    img.onload = () => {
-      customBgImage = img;
-      bgMode = "foto";
-      markBgButton(btnUploadFoto);
-    };
-    img.src = URL.createObjectURL(f);
-  });
-
-  btnUploadVideo.addEventListener("click", () => fileVideo.click());
-  fileVideo.addEventListener("change", (e) => {
-    const f = e.target.files && e.target.files[0];
-    if (!f) return;
-    bgVideoElem.src = URL.createObjectURL(f);
-    bgVideoElem.loop = true;
-    bgVideoElem.muted = true;
-    bgVideoElem.play().catch(() => {});
-    customBgVideo = bgVideoElem;
-    bgMode = "video";
-    markBgButton(btnUploadVideo);
-  });
-
-  window.addEventListener("resize", syncStageOrientation);
-  window.addEventListener("orientationchange", syncStageOrientation);
-  btnStart.addEventListener("click", startLive);
-  btnFlip.addEventListener("click", flipCamera);
-  btnStop.addEventListener("click", stopLive);
-  window.addEventListener("beforeunload", stopLive);
-})();
-</script>
-</body>
-</html>
+      activeCalls.delete(
