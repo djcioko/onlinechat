@@ -9,13 +9,15 @@
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{width:100%;height:100%;background:#071018;color:#eaf6ff;font-family:sans-serif;overflow:hidden}
   .wrap{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#000}
-  video{width:100%;height:100%;object-fit:contain;background:#000}
+  video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
   .top{position:fixed;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;align-items:center;z-index:5;pointer-events:none}
   .badge{padding:5px 11px;border-radius:20px;font-size:12px;background:rgba(15,38,54,.9);border:1px solid #2b5c7d}
   .badge.live{background:#c1392b;border-color:#ff7262;color:#fff;font-weight:bold}
+  .mute-fab{position:fixed;bottom:12px;right:12px;z-index:6;padding:8px 12px;border-radius:20px;border:1px solid #5aa0d0;background:rgba(15,38,54,.9);color:#eaf6ff;font-size:12px;cursor:pointer;display:none}
+  .mute-fab.show{display:inline-block}
   .overlay{position:fixed;inset:0;background:rgba(7,16,24,.9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;z-index:10}
   .overlay.hidden{display:none}
-  button{padding:11px 18px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
+  .btn-main{padding:12px 20px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
   .msg{font-size:13px;color:#9bb6c9;max-width:420px}
   .sub{font-size:11px;color:#7ecbff}
 </style>
@@ -27,12 +29,13 @@
       <span class="badge" id="statusBadge">SE CAUTĂ LIVE...</span>
     </div>
 
-    <video id="remoteVideo" autoplay playsinline></video>
+    <video id="remoteVideo" autoplay playsinline muted></video>
+    <button id="btnMuteToggle" class="mute-fab" type="button">🔊 Sunet ON</button>
 
     <div class="overlay" id="overlay">
       <div class="msg" id="msgText">Se conectează la transmisiunea live...</div>
       <div class="sub" id="subText">Room: djcioko-onlinechat-live</div>
-      <button id="btnSound" type="button">🔊 Activează sunetul</button>
+      <button class="btn-main" id="btnSound" type="button">🔊 Activează sunetul</button>
     </div>
   </div>
 
@@ -45,10 +48,16 @@
   const subText = document.getElementById("subText");
   const statusBadge = document.getElementById("statusBadge");
   const btnSound = document.getElementById("btnSound");
+  const btnMuteToggle = document.getElementById("btnMuteToggle");
 
   const emptyStream = new MediaStream();
   let peer = null;
   let retryTimer = null;
+  let hasStream = false;
+
+  function syncMuteButton() {
+    btnMuteToggle.textContent = remoteVideo.muted ? "🔇 Sunet OFF" : "🔊 Sunet ON";
+  }
 
   function setStatus(label, isLive, info = "") {
     statusBadge.textContent = label;
@@ -63,8 +72,10 @@
       peer = null;
     }
 
+    hasStream = false;
+    btnMuteToggle.classList.remove("show");
     setStatus("CONECTARE...", false, "Se inițializează conexiunea...");
-    peer = new Peer(undefined, { debug: 1 });
+    peer = new Peer(undefined, { debug: 0 });
 
     peer.on("open", (myId) => {
       setStatus("APELARE LIVE...", false, "Viewer: " + myId + " -> Room: " + ROOM_ID);
@@ -76,14 +87,19 @@
       }
 
       call.on("stream", (stream) => {
+        hasStream = true;
         remoteVideo.srcObject = stream;
         remoteVideo.muted = true;
         remoteVideo.play().catch(() => {});
         setStatus("ON AIR LIVE", true, "Conectat la transmisie");
+        btnMuteToggle.classList.add("show");
+        syncMuteButton();
         overlay.classList.add("hidden");
       });
 
       call.on("close", () => {
+        hasStream = false;
+        btnMuteToggle.classList.remove("show");
         overlay.classList.remove("hidden");
         msgText.textContent = "Transmisia s-a oprit. Reîncercăm...";
         scheduleRetry("Apel închis");
@@ -95,6 +111,8 @@
     });
 
     peer.on("error", (err) => {
+      hasStream = false;
+      btnMuteToggle.classList.remove("show");
       overlay.classList.remove("hidden");
       msgText.textContent = "Gazda nu este online momentan. Reîncercăm automat...";
       scheduleRetry("Peer error: " + (err?.type || err?.message || err));
@@ -107,12 +125,27 @@
     retryTimer = setTimeout(connect, 3500);
   }
 
-  btnSound.addEventListener("click", async () => {
+  async function enableSoundAndEnter() {
     remoteVideo.muted = false;
+    syncMuteButton();
+    if (remoteVideo.srcObject) {
+      try {
+        await remoteVideo.play();
+      } catch (_) {}
+      overlay.classList.add("hidden");
+    } else {
+      msgText.textContent = "Încă se așteaptă imaginea de pe telefon... Sunetul va fi activat imediat ce intră stream-ul.";
+      overlay.classList.add("hidden");
+    }
+  }
+
+  btnSound.addEventListener("click", enableSoundAndEnter);
+  btnMuteToggle.addEventListener("click", async () => {
+    remoteVideo.muted = !remoteVideo.muted;
+    syncMuteButton();
     try {
       await remoteVideo.play();
     } catch (_) {}
-    overlay.classList.add("hidden");
   });
 
   window.addEventListener("beforeunload", () => {
