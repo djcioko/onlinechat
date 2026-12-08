@@ -10,12 +10,15 @@
   html,body{width:100%;height:100%;background:#071018;color:#eaf6ff;font-family:sans-serif;overflow:hidden}
   .wrap{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#000}
   video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
-  .top{position:fixed;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;align-items:center;z-index:5;pointer-events:none}
+  .top{position:fixed;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;z-index:5;pointer-events:none}
   .badge{padding:5px 11px;border-radius:20px;font-size:12px;background:rgba(15,38,54,.9);border:1px solid #2b5c7d}
   .badge.live{background:#c1392b;border-color:#ff7262;color:#fff;font-weight:bold}
-  .guest-fab{position:fixed;bottom:12px;left:12px;z-index:6;padding:8px 14px;border-radius:20px;background:#15803d;color:#fff;font-size:12px;font-weight:bold;text-decoration:none;border:1px solid #4ade80;box-shadow:0 2px 10px rgba(0,0,0,.45)}
+  .bottom-bar{position:fixed;bottom:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;z-index:6}
+  .right-btns{display:flex;gap:8px;align-items:center}
+  .guest-fab{padding:8px 13px;border-radius:20px;background:#15803d;color:#fff;font-size:12px;font-weight:bold;text-decoration:none;border:1px solid #4ade80;box-shadow:0 2px 10px rgba(0,0,0,.45)}
   .guest-fab:hover{background:#166534}
-  .mute-fab{position:fixed;bottom:12px;right:12px;z-index:6;padding:8px 12px;border-radius:20px;border:1px solid #5aa0d0;background:rgba(15,38,54,.9);color:#eaf6ff;font-size:12px;cursor:pointer;display:none}
+  .fab-btn{padding:8px 12px;border-radius:20px;border:1px solid #5aa0d0;background:rgba(15,38,54,.92);color:#eaf6ff;font-size:12px;font-weight:bold;cursor:pointer}
+  .mute-fab{display:none}
   .mute-fab.show{display:inline-block}
   .overlay{position:fixed;inset:0;background:rgba(7,16,24,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;z-index:10}
   .overlay.hidden{display:none}
@@ -25,7 +28,7 @@
 </style>
 </head>
 <body>
-  <div class="wrap">
+  <div class="wrap" id="viewerStage">
     <div class="top">
       <span class="badge">DJCIOKO LIVE</span>
       <span class="badge" id="statusBadge">SE CAUTĂ LIVE...</span>
@@ -33,16 +36,21 @@
 
     <video id="remoteVideo" autoplay playsinline muted></video>
 
-    <a
-      id="btnGuest"
-      class="guest-fab"
-      href="https://djcioko.github.io/onlinechat/guest.html"
-      target="_blank"
-      rel="noopener noreferrer">
-      🎥 Intră în cameră
-    </a>
+    <div class="bottom-bar">
+      <a
+        id="btnGuest"
+        class="guest-fab"
+        href="https://djcioko.github.io/onlinechat/guest.html"
+        target="_blank"
+        rel="noopener noreferrer">
+        🎥 Intră în cameră
+      </a>
 
-    <button id="btnMuteToggle" class="mute-fab" type="button">🔊 Sunet ON</button>
+      <div class="right-btns">
+        <button id="btnFullscreen" class="fab-btn" type="button">🖥 Fullscreen TV</button>
+        <button id="btnMuteToggle" class="fab-btn mute-fab" type="button">🔊 Sunet ON</button>
+      </div>
+    </div>
 
     <div class="overlay" id="overlay">
       <div class="msg" id="msgText">Se conectează la transmisiunea live...</div>
@@ -74,6 +82,7 @@
     }
   };
 
+  const viewerStage = document.getElementById("viewerStage");
   const remoteVideo = document.getElementById("remoteVideo");
   const overlay = document.getElementById("overlay");
   const msgText = document.getElementById("msgText");
@@ -81,6 +90,7 @@
   const statusBadge = document.getElementById("statusBadge");
   const btnSound = document.getElementById("btnSound");
   const btnMuteToggle = document.getElementById("btnMuteToggle");
+  const btnFullscreen = document.getElementById("btnFullscreen");
 
   const emptyStream = new MediaStream();
   let peer = null;
@@ -89,6 +99,31 @@
 
   function syncMuteButton() {
     btnMuteToggle.textContent = remoteVideo.muted ? "🔇 Sunet OFF" : "🔊 Sunet ON";
+  }
+
+  function syncFullscreenButton() {
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    btnFullscreen.textContent = isFs ? "🗗 Ieși Fullscreen" : "🖥 Fullscreen TV";
+  }
+
+  async function toggleFullscreen() {
+    try {
+      const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      if (!isFs) {
+        if (viewerStage.requestFullscreen) {
+          await viewerStage.requestFullscreen();
+        } else if (viewerStage.webkitRequestFullscreen) {
+          viewerStage.webkitRequestFullscreen();
+        }
+      } else {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          document.webkitExitFullscreen();
+        }
+      }
+    } catch (_) {}
+    syncFullscreenButton();
   }
 
   function setStatus(label, isLive, info = "") {
@@ -209,6 +244,9 @@
     overlay.classList.add("hidden");
   }
 
+  btnFullscreen.addEventListener("click", toggleFullscreen);
+  document.addEventListener("fullscreenchange", syncFullscreenButton);
+  document.addEventListener("webkitfullscreenchange", syncFullscreenButton);
   btnSound.addEventListener("click", enableSoundAndEnter);
   btnMuteToggle.addEventListener("click", async () => {
     remoteVideo.muted = !remoteVideo.muted;
