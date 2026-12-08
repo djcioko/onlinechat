@@ -16,8 +16,11 @@
   .box.landscape{max-width:640px;aspect-ratio:16/9}
   canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:block}
   video.raw{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
-  #guestsContainer{position:absolute;right:8px;bottom:8px;left:8px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;z-index:4;pointer-events:none;max-height:58%;overflow:hidden}
-  .guest-tile{width:84px;height:112px;object-fit:cover;border-radius:8px;border:2px solid #4ade80;background:#111}
+  #guestsContainer{position:absolute;right:8px;bottom:8px;left:8px;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;z-index:4;pointer-events:none;max-height:68%;overflow:hidden}
+  .guest-card{position:relative;width:88px;height:118px;border-radius:8px;overflow:hidden;border:2px solid #4ade80;background:#111;pointer-events:auto}
+  .guest-card.focused{position:fixed;inset:12px;width:auto;height:auto;z-index:30;border:3px solid #4ade80;border-radius:14px;background:#000}
+  .guest-tile{width:100%;height:100%;object-fit:cover;display:block}
+  .guest-fs-btn{position:absolute;top:4px;right:4px;min-height:26px;padding:2px 6px;border-radius:6px;border:1px solid rgba(255,255,255,.45);background:rgba(7,16,24,.82);color:#fff;font-size:12px;font-weight:bold;line-height:1;cursor:pointer;z-index:2}
   .controls,.tools{display:grid;grid-template-columns:repeat(2,minmax(120px,1fr));gap:8px;width:100%;max-width:440px}
   button{min-height:44px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:13px;font-weight:bold;cursor:pointer;padding:8px 10px}
   button.alt{background:#184a6e}
@@ -135,7 +138,7 @@
   let clubBgCanvas = null;
 
   const activeCalls = new Set();
-  const guestTilesByCall = new Map();
+  const guestEntriesByCall = new Map();
 
   function getSourceSize() {
     const vw = rawVideo.videoWidth || 0;
@@ -197,43 +200,93 @@
 
   function refreshCounters() {
     viewersCount.textContent = String(activeCalls.size);
-    guestsCount.textContent = String(guestTilesByCall.size);
+    guestsCount.textContent = String(guestEntriesByCall.size);
+  }
+
+  async function toggleGuestFullscreen(card, btn, tile) {
+    const alreadyFocused = card.classList.contains("focused");
+    document.querySelectorAll(".guest-card.focused").forEach((el) => {
+      if (el !== card) {
+        el.classList.remove("focused");
+        const otherBtn = el.querySelector(".guest-fs-btn");
+        if (otherBtn) otherBtn.textContent = "⛶";
+      }
+    });
+
+    if (!alreadyFocused) {
+      card.classList.add("focused");
+      btn.textContent = "✕";
+      try {
+        if (card.requestFullscreen) {
+          await card.requestFullscreen();
+        } else if (tile && tile.webkitEnterFullscreen) {
+          tile.webkitEnterFullscreen();
+        }
+      } catch (_) {}
+    } else {
+      card.classList.remove("focused");
+      btn.textContent = "⛶";
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          await document.exitFullscreen();
+        }
+      } catch (_) {}
+    }
   }
 
   function removeGuestTile(call) {
-    const el = guestTilesByCall.get(call);
-    if (el) {
-      try { el.srcObject = null; } catch (_) {}
-      el.remove();
-      guestTilesByCall.delete(call);
+    const entry = guestEntriesByCall.get(call);
+    if (entry) {
+      try { entry.tile.srcObject = null; } catch (_) {}
+      entry.card.remove();
+      guestEntriesByCall.delete(call);
     }
     refreshCounters();
   }
 
   function clearAllGuestTiles() {
-    for (const [call, el] of guestTilesByCall.entries()) {
-      try { el.srcObject = null; } catch (_) {}
-      el.remove();
-      guestTilesByCall.delete(call);
+    for (const [call, entry] of guestEntriesByCall.entries()) {
+      try { entry.tile.srcObject = null; } catch (_) {}
+      entry.card.remove();
+      guestEntriesByCall.delete(call);
     }
     refreshCounters();
   }
 
   function attachGuestStream(call, guestStream) {
     if (!guestStream || guestStream.getVideoTracks().length === 0) return;
-    if (guestTilesByCall.size >= MAX_GUESTS && !guestTilesByCall.has(call)) return;
+    if (guestEntriesByCall.size >= MAX_GUESTS && !guestEntriesByCall.has(call)) return;
 
-    let tile = guestTilesByCall.get(call);
-    if (!tile) {
-      tile = document.createElement("video");
+    let entry = guestEntriesByCall.get(call);
+    if (!entry) {
+      const card = document.createElement("div");
+      card.className = "guest-card";
+
+      const tile = document.createElement("video");
       tile.className = "guest-tile";
       tile.autoplay = true;
       tile.playsInline = true;
-      guestsContainer.appendChild(tile);
-      guestTilesByCall.set(call, tile);
+
+      const fsBtn = document.createElement("button");
+      fsBtn.type = "button";
+      fsBtn.className = "guest-fs-btn";
+      fsBtn.title = "Mărește invitat";
+      fsBtn.textContent = "⛶";
+      fsBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        toggleGuestFullscreen(card, fsBtn, tile);
+      });
+
+      card.appendChild(tile);
+      card.appendChild(fsBtn);
+      guestsContainer.appendChild(card);
+
+      entry = { card, tile, fsBtn };
+      guestEntriesByCall.set(call, entry);
     }
-    tile.srcObject = guestStream;
-    tile.play().catch(() => {});
+
+    entry.tile.srcObject = guestStream;
+    entry.tile.play().catch(() => {});
     refreshCounters();
   }
 
