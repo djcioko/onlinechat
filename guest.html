@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<title>DJCIOKO — INTRĂ ÎN LIVE</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{min-height:100vh;background:#071018;color:#eaf6ff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;gap:14px}
+  .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
+  .badge{padding:6px 12px;border-radius:20px;font-size:12px;background:#0f2636;border:1px solid #2b5c7d}
+  .badge.live{background:#15803d;border-color:#4ade80;color:#fff;font-weight:bold}
+  .grid{display:grid;grid-template-columns:1fr;gap:12px;width:100%;max-width:440px}
+  .cam-card{position:relative;aspect-ratio:4/3;background:#000;border-radius:14px;overflow:hidden;border:1px solid #2b5c7d}
+  .cam-label{position:absolute;top:8px;left:8px;padding:4px 9px;border-radius:12px;font-size:11px;background:rgba(0,0,0,.7);z-index:2}
+  video{width:100%;height:100%;object-fit:cover;display:block}
+  .controls{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:100%;max-width:440px}
+  button{flex:1;min-width:100px;min-height:44px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:13px;font-weight:bold;cursor:pointer}
+  button.warn{background:#b45309}
+  button.stop{background:#c1392b}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .info{font-size:12px;color:#9bb6c9;text-align:center;max-width:440px}
+</style>
+</head>
+<body>
+  <div class="top">
+    <span class="badge">DJCIOKO GUEST CALL</span>
+    <span class="badge" id="statusBadge">DECONECTAT</span>
+  </div>
+
+  <div class="grid">
+    <div class="cam-card">
+      <span class="cam-label">Tu (Invitat)</span>
+      <video id="guestLocalVideo" autoplay playsinline muted></video>
+    </div>
+    <div class="cam-card">
+      <span class="cam-label">Gazda (DJCIOKO)</span>
+      <video id="hostRemoteVideo" autoplay playsinline></video>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="btnJoin" type="button">🎥 Intră în apel</button>
+    <button id="btnMic" type="button" class="warn" disabled>🎤 Mic ON</button>
+    <button id="btnCam" type="button" class="warn" disabled>📷 Cam ON</button>
+    <button id="btnLeave" type="button" class="stop" disabled>⏹ Ieși</button>
+  </div>
+
+  <div class="info" id="infoText">Apasă „Intră în apel” pentru a porni camera și microfonul.</div>
+
+<script>
+(function () {
+  const ROOM_ID = "djcioko-onlinechat-live";
+  const TURN_CONFIG = {
+    urls: [
+      "turn:AICI_SERVERUL_TURN:3478?transport=udp",
+      "turn:AICI_SERVERUL_TURN:3478?transport=tcp"
+    ],
+    username: "AICI_USERNAME",
+    credential: "AICI_PAROLA_SAU_CREDENTIAL"
+  };
+
+  const PEER_CONFIG = {
+    debug: 0,
+    config: {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        TURN_CONFIG
+      ]
+    }
+  };
+
+  const guestLocalVideo = document.getElementById("guestLocalVideo");
+  const hostRemoteVideo = document.getElementById("hostRemoteVideo");
+  const statusBadge = document.getElementById("statusBadge");
+  const infoText = document.getElementById("infoText");
+  const btnJoin = document.getElementById("btnJoin");
+  const btnMic = document.getElementById("btnMic");
+  const btnCam = document.getElementById("btnCam");
+  const btnLeave = document.getElementById("btnLeave");
+
+  let localStream = null;
+  let peer = null;
+  let dataConn = null;
+  let mediaCall = null;
+  let micEnabled = true;
+  let camEnabled = true;
+
+  function setConnectedState(connected, text) {
+    statusBadge.textContent = connected ? "ÎN APEL" : "DECONECTAT";
+    statusBadge.classList.toggle("live", connected);
+    btnJoin.disabled = connected;
+    btnMic.disabled = !connected;
+    btnCam.disabled = !connected;
+    btnLeave.disabled = !connected;
+    if (text) infoText.textContent = text;
+  }
+
+  async function joinCall() {
+    try {
+      setConnectedState(false, "Se pornesc camera și microfonul...");
+      localStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: { echoCancellation: true, noiseSuppression: true }
+      });
+
+      guestLocalVideo.srcObject = localStream;
+      micEnabled = true;
+      camEnabled = true;
+      btnMic.textContent = "🎤 Mic ON";
+      btnCam.textContent = "📷 Cam ON";
+
+      peer = new Peer(undefined, PEER_CONFIG);
+
+      peer.on("open", (myId) => {
+        infoText.textContent = "Conectare la cameră (" + ROOM_ID + ")...";
+        dataConn = peer.connect(ROOM_ID, { reliable: true });
+        dataConn.on("open", () => {
+          try { dataConn.send({ action: "guestJoin", peerId: myId }); } catch (_) {}
+        });
+
+        mediaCall = peer.call(ROOM_ID, localStream);
+        if (mediaCall) {
+          mediaCall.on("stream", (remoteStream) => {
+            hostRemoteVideo.srcObject = remoteStream;
+            hostRemoteVideo.play().catch(() => {});
+            setConnectedState(true, "Ești conectat în apel cu gazda.");
+          });
+          mediaCall.on("close", () => leaveCall());
+          mediaCall.on("error", () => leaveCall());
+        }
+        setConnectedState(true, "Aștepți răspunsul gazdei...");
+      });
+
+      peer.on("call", (incoming) => {
+        incoming.answer(localStream);
+        incoming.on("stream", (remoteStream) => {
+          hostRemoteVideo.srcObject = remoteStream;
+          hostRemoteVideo.play().catch(() => {});
+        });
+      });
+
+      peer.on("error", (err) => {
+        infoText.textContent = "Eroare conexiune: " + (err?.type || err?.message || err);
+      });
+    } catch (err) {
+      infoText.textContent = "Nu s-a putut accesa camera/microfonul: " + (err?.message || err);
+      leaveCall();
+    }
+  }
+
+  function toggleMic() {
+    if (!localStream) return;
+    micEnabled = !micEnabled;
+    for (const track of localStream.getAudioTracks()) {
+      track.enabled = micEnabled;
+    }
+    btnMic.textContent = micEnabled ? "🎤 Mic ON" : "🔇 Mic OFF";
+  }
+
+  function toggleCam() {
+    if (!localStream) return;
+    camEnabled = !camEnabled;
+    for (const track of localStream.getVideoTracks()) {
+      track.enabled = camEnabled;
+    }
+    btnCam.textContent = camEnabled ? "📷 Cam ON" : "🚫 Cam OFF";
+  }
+
+  function leaveCall() {
+    if (mediaCall) {
+      try { mediaCall.close(); } catch (_) {}
+      mediaCall = null;
+    }
+    if (dataConn) {
+      try { dataConn.close(); } catch (_) {}
+      dataConn = null;
+    }
+    if (peer) {
+      try { peer.destroy(); } catch (_) {}
+      peer = null;
+    }
+    if (localStream) {
+      for (const track of localStream.getTracks()) {
+        try { track.stop(); } catch (_) {}
+      }
+      localStream = null;
+    }
+    guestLocalVideo.srcObject = null;
+    hostRemoteVideo.srcObject = null;
+    setConnectedState(false, "Ai ieșit din apel.");
+  }
+
+  btnJoin.addEventListener("click", joinCall);
+  btnMic.addEventListener("click", toggleMic);
+  btnCam.addEventListener("click", toggleCam);
+  btnLeave.addEventListener("click", leaveCall);
+  window.addEventListener("beforeunload", leaveCall);
+})();
+</script>
+</body>
+</html>
