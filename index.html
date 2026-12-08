@@ -36,7 +36,7 @@
   <div class="box" id="stageBox">
     <video id="rawVideo" class="raw" autoplay playsinline muted></video>
     <video id="bgVideoElem" class="raw" playsinline loop muted></video>
-    <canvas id="stageCanvas" width="720" height="1280"></canvas>
+    <canvas id="stageCanvas" width="1280" height="720"></canvas>
     <video id="guestVideo" autoplay playsinline></video>
   </div>
 
@@ -86,10 +86,12 @@
   const bgVideoElem = document.getElementById("bgVideoElem");
   const stageCanvas = document.getElementById("stageCanvas");
   const ctx = stageCanvas.getContext("2d", { alpha: false });
+
   const personLayer = document.createElement("canvas");
   const pctx = personLayer.getContext("2d");
   const maskLayer = document.createElement("canvas");
   const mctx = maskLayer.getContext("2d");
+
   const guestVideo = document.getElementById("guestVideo");
 
   const btnStart = document.getElementById("btnStart");
@@ -111,6 +113,7 @@
   let broadcastStream = null;
   let peer = null;
   let facingMode = "user";
+
   let aiCutActive = false;
   let mpBusy = false;
   let selfieSegmentation = null;
@@ -121,11 +124,45 @@
   let audioSrcNode = null;
   let drawTimer = null;
 
-  let bgMode = "club";
+  let bgMode = "club"; // "club" | "foto" | "video"
   let customBgImage = null;
   let customBgVideo = null;
+  let clubBgCanvas = null;
 
   const activeCalls = new Set();
+
+  function getSourceSize() {
+    const vw = rawVideo.videoWidth || 0;
+    const vh = rawVideo.videoHeight || 0;
+    if (vw > 0 && vh > 0) {
+      return { w: vw, h: vh };
+    }
+    const isLand = window.innerWidth > window.innerHeight;
+    return isLand ? { w: 1280, h: 720 } : { w: 720, h: 1280 };
+  }
+
+  function syncSizes() {
+    const { w, h } = getSourceSize();
+    const isLand = w >= h;
+    stageBox.classList.toggle("landscape", isLand);
+
+    if (stageCanvas.width !== w || stageCanvas.height !== h) {
+      stageCanvas.width = w;
+      stageCanvas.height = h;
+    }
+    if (personLayer.width !== w || personLayer.height !== h) {
+      personLayer.width = w;
+      personLayer.height = h;
+    }
+    if (maskLayer.width !== w || maskLayer.height !== h) {
+      maskLayer.width = w;
+      maskLayer.height = h;
+    }
+    if (!clubBgCanvas || clubBgCanvas.width !== w || clubBgCanvas.height !== h) {
+      clubBgCanvas = createClubBg(w, h);
+    }
+    return { w, h };
+  }
 
   function createClubBg(w, h) {
     const c = document.createElement("canvas");
@@ -134,13 +171,13 @@
     const b = c.getContext("2d");
     b.fillStyle = "#050510";
     b.fillRect(0, 0, w, h);
-    const grad = b.createRadialGradient(w / 2, h / 2, 40, w / 2, h / 2, Math.max(w, h) * 0.75);
+    const grad = b.createRadialGradient(w / 2, h / 2, 30, w / 2, h / 2, Math.max(w, h) * 0.75);
     grad.addColorStop(0, "#ff0055");
     grad.addColorStop(1, "#002244");
     b.fillStyle = grad;
     b.fillRect(0, 0, w, h);
     b.strokeStyle = "rgba(255,255,255,0.18)";
-    b.lineWidth = 4;
+    b.lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.005));
     b.beginPath();
     b.arc(w / 2, h / 2, Math.min(w, h) * 0.25, 0, Math.PI * 2);
     b.stroke();
@@ -150,22 +187,9 @@
     return c;
   }
 
-  let clubBgCanvas = createClubBg(720, 1280);
-
   function markBgButton(activeBtn) {
     [btnBgClub, btnUploadFoto, btnUploadVideo].forEach((b) => b.classList.remove("on"));
     if (activeBtn) activeBtn.classList.add("on");
-  }
-
-  function isScreenLandscape() {
-    if (screen.orientation && typeof screen.orientation.type === "string") {
-      return screen.orientation.type.startsWith("landscape");
-    }
-    return window.innerWidth > window.innerHeight;
-  }
-
-  function syncStageOrientation() {
-    stageBox.classList.toggle("landscape", isScreenLandscape());
   }
 
   function refreshViewers() {
@@ -187,56 +211,51 @@
     }
   }
 
-  function drawImageScaled(targetCtx, src, destW, destH, mode, mirrorSelfie) {
-    const w = src.videoWidth || src.naturalWidth || src.width || 0;
-    const h = src.videoHeight || src.naturalHeight || src.height || 0;
-    if (!w || !h) return;
-
-    const hRatio = destW / w;
-    const vRatio = destH / h;
-    const ratio = mode === "cover" ? Math.max(hRatio, vRatio) : Math.min(hRatio, vRatio);
-    const drawW = w * ratio;
-    const drawH = h * ratio;
-    const x = (destW - drawW) / 2;
-    const y = (destH - drawH) / 2;
-
+  // Desenează camera la dimensiunea ei exactă (1:1 cu canvas-ul) fără distorsiuni
+  function drawCameraFrame(targetCtx, w, h) {
     targetCtx.save();
-    if (mirrorSelfie && facingMode === "user") {
-      targetCtx.translate(destW, 0);
+    if (facingMode === "user") {
+      targetCtx.translate(w, 0);
       targetCtx.scale(-1, 1);
-      targetCtx.drawImage(src, destW - x - drawW, y, drawW, drawH);
-    } else {
-      targetCtx.drawImage(src, x, y, drawW, drawH);
     }
+    targetCtx.drawImage(rawVideo, 0, 0, w, h);
     targetCtx.restore();
   }
 
-  function drawActiveBackground(w, h) {
+  // Potrivește fundalul (foto/video/club) pe mărimea exactă a cadrului (w x h)
+  function drawCoverMedia(targetCtx, src, destW, destH) {
+    const sw = src.videoWidth || src.naturalWidth || src.width || 0;
+    const sh = src.videoHeight || src.naturalHeight || src.height || 0;
+    if (!sw || !sh) return;
+
+    const scale = Math.max(destW / sw, destH / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    const dx = (destW - dw) / 2;
+    const dy = (destH - dh) / 2;
+    targetCtx.drawImage(src, dx, dy, dw, dh);
+  }
+
+  function drawBackgroundLayer(w, h) {
     if (bgMode === "video" && customBgVideo && customBgVideo.readyState >= 2) {
-      drawImageScaled(ctx, customBgVideo, w, h, "cover", false);
+      drawCoverMedia(ctx, customBgVideo, w, h);
     } else if (bgMode === "foto" && customBgImage && customBgImage.complete) {
-      drawImageScaled(ctx, customBgImage, w, h, "cover", false);
-    } else {
-      if (clubBgCanvas.width !== w || clubBgCanvas.height !== h) {
-        clubBgCanvas = createClubBg(w, h);
-      }
+      drawCoverMedia(ctx, customBgImage, w, h);
+    } else if (clubBgCanvas) {
       ctx.drawImage(clubBgCanvas, 0, 0, w, h);
+    } else {
+      ctx.fillStyle = "#071018";
+      ctx.fillRect(0, 0, w, h);
     }
   }
 
-  function drawCutPersonOntoStage(w, h, mask) {
-    drawActiveBackground(w, h);
-    if (rawVideo.readyState < 2 || !rawVideo.videoWidth || !rawVideo.videoHeight) return;
-    if (!mask) {
-      drawImageScaled(ctx, rawVideo, w, h, "cover", true);
-      return;
-    }
+  function drawAiCutFrame(w, h, mask) {
+    drawBackgroundLayer(w, h);
+    if (rawVideo.readyState < 2) return;
 
-    if (personLayer.width !== w || personLayer.height !== h) {
-      personLayer.width = w;
-      personLayer.height = h;
-      maskLayer.width = w;
-      maskLayer.height = h;
+    if (!mask) {
+      drawCameraFrame(ctx, w, h);
+      return;
     }
 
     mctx.clearRect(0, 0, w, h);
@@ -246,10 +265,11 @@
     mctx.restore();
 
     pctx.clearRect(0, 0, w, h);
-    drawImageScaled(pctx, rawVideo, w, h, "cover", true);
+    drawCameraFrame(pctx, w, h);
     pctx.globalCompositeOperation = "destination-in";
     pctx.drawImage(maskLayer, 0, 0, w, h);
     pctx.globalCompositeOperation = "source-over";
+
     ctx.drawImage(personLayer, 0, 0, w, h);
   }
 
@@ -288,17 +308,8 @@
 
     if (!drawTimer) {
       drawTimer = setInterval(() => {
-        syncStageOrientation();
-        if (rawVideo.readyState >= 2 && rawVideo.videoWidth > 0 && rawVideo.videoHeight > 0) {
-          const land = isScreenLandscape();
-          const targetW = land ? 1280 : 720;
-          const targetH = land ? 720 : 1280;
-
-          if (stageCanvas.width !== targetW || stageCanvas.height !== targetH) {
-            stageCanvas.width = targetW;
-            stageCanvas.height = targetH;
-          }
-
+        const { w, h } = syncSizes();
+        if (rawVideo.readyState >= 2) {
           if (aiCutActive && selfieSegmentation) {
             if (!mpBusy) {
               mpBusy = true;
@@ -308,11 +319,11 @@
                 mpBusy = false;
               }
             }
-            drawCutPersonOntoStage(targetW, targetH, latestMask);
+            drawAiCutFrame(w, h, latestMask);
           } else {
             ctx.fillStyle = "#000";
-            ctx.fillRect(0, 0, targetW, targetH);
-            drawImageScaled(ctx, rawVideo, targetW, targetH, "cover", true);
+            ctx.fillRect(0, 0, w, h);
+            drawCameraFrame(ctx, w, h);
           }
         }
       }, 40);
@@ -326,12 +337,12 @@
   }
 
   async function requestCameraStream() {
-    const land = isScreenLandscape();
+    const isLand = window.innerWidth > window.innerHeight;
     const preferred = {
       video: {
         facingMode: { ideal: facingMode },
-        width: { ideal: land ? 1280 : 720 },
-        height: { ideal: land ? 720 : 1280 }
+        width: { ideal: isLand ? 1280 : 720 },
+        height: { ideal: isLand ? 720 : 1280 }
       },
       audio: { echoCancellation: true, noiseSuppression: true }
     };
@@ -361,9 +372,11 @@
       rawStream = null;
     }
 
+    latestMask = null;
     rawStream = await requestCameraStream();
     rawVideo.srcObject = rawStream;
     await rawVideo.play().catch(() => {});
+    syncSizes();
 
     if (audioCtx && audioCtx.state === "suspended") {
       await audioCtx.resume().catch(() => {});
@@ -395,7 +408,6 @@
   async function startLive() {
     try {
       peerBadge.textContent = "Peer: pornire...";
-      syncStageOrientation();
       ensurePipeline();
       await captureCamera();
 
@@ -404,7 +416,7 @@
       peer.on("open", (id) => {
         peerBadge.textContent = "Peer: conectat (" + id + ")";
         setUiLive(true);
-        infoText.textContent = "Emiti live pe ID: " + id;
+        infoText.textContent = "Emiti live pe ID: " + id + " (" + stageCanvas.width + "x" + stageCanvas.height + ")";
       });
 
       peer.on("connection", (conn) => {
@@ -526,8 +538,8 @@
     markBgButton(btnUploadVideo);
   });
 
-  window.addEventListener("resize", syncStageOrientation);
-  window.addEventListener("orientationchange", syncStageOrientation);
+  window.addEventListener("resize", syncSizes);
+  window.addEventListener("orientationchange", syncSizes);
   btnStart.addEventListener("click", startLive);
   btnFlip.addEventListener("click", flipCamera);
   btnStop.addEventListener("click", stopLive);
