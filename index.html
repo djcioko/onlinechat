@@ -11,8 +11,9 @@
   .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
   .badge{padding:6px 12px;border-radius:20px;font-size:13px;background:#0f2636;border:1px solid #2b5c7d}
   .badge.live{background:#c1392b;border-color:#ff7262;color:#fff;font-weight:bold}
-  .box{width:100%;max-width:420px;aspect-ratio:9/16;background:#000;border-radius:14px;overflow:hidden;border:1px solid #2b5c7d}
+  .box{position:relative;width:100%;max-width:420px;aspect-ratio:9/16;background:#000;border-radius:14px;overflow:hidden;border:1px solid #2b5c7d}
   video{width:100%;height:100%;object-fit:cover;display:block}
+  #guestVideo{position:absolute;right:10px;bottom:10px;width:110px;height:150px;object-fit:cover;border-radius:10px;border:2px solid #4ade80;display:none;background:#111}
   .controls{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;width:100%;max-width:420px}
   button{flex:1;min-width:115px;min-height:46px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
   button.alt{background:#184a6e}
@@ -31,6 +32,7 @@
   <div class="box">
     <video id="localVideo" autoplay playsinline muted></video>
     <video id="rawVideo" autoplay playsinline muted style="display:none;"></video>
+    <video id="guestVideo" autoplay playsinline></video>
   </div>
 
   <div class="controls">
@@ -66,6 +68,7 @@
 
   const localVideo = document.getElementById("localVideo");
   const rawVideo = document.getElementById("rawVideo");
+  const guestVideo = document.getElementById("guestVideo");
   const btnStart = document.getElementById("btnStart");
   const btnFlip = document.getElementById("btnFlip");
   const btnStop = document.getElementById("btnStop");
@@ -97,6 +100,13 @@
     btnStart.disabled = isLive;
     btnFlip.disabled = !isLive;
     btnStop.disabled = !isLive;
+  }
+
+  function hideGuestBox() {
+    if (guestVideo) {
+      guestVideo.srcObject = null;
+      guestVideo.style.display = "none";
+    }
   }
 
   function ensurePipeline() {
@@ -214,7 +224,16 @@
         activeCalls.add(call);
         refreshViewers();
 
+        call.on("stream", (guestStream) => {
+          if (guestVideo && guestStream && guestStream.getVideoTracks().length > 0) {
+            guestVideo.srcObject = guestStream;
+            guestVideo.style.display = "block";
+            guestVideo.play().catch(() => {});
+          }
+        });
+
         const cleanup = () => {
+          hideGuestBox();
           activeCalls.delete(call);
           refreshViewers();
         };
@@ -245,6 +264,7 @@
   function stopLive() {
     clearInterval(drawTimer);
     drawTimer = null;
+    hideGuestBox();
 
     for (const call of [...activeCalls]) {
       try { call.close(); } catch (_) {}
