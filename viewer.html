@@ -18,8 +18,8 @@
   .overlay{position:fixed;inset:0;background:rgba(7,16,24,.9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;z-index:10}
   .overlay.hidden{display:none}
   .btn-main{padding:12px 20px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
-  .msg{font-size:13px;color:#9bb6c9;max-width:420px}
-  .sub{font-size:11px;color:#7ecbff}
+  .msg{font-size:13px;color:#9bb6c9;max-width:440px}
+  .sub{font-size:11px;color:#7ecbff;max-width:460px;word-break:break-word}
 </style>
 </head>
 <body>
@@ -42,6 +42,17 @@
 <script>
 (function () {
   const ROOM_ID = "djcioko-onlinechat-live";
+  const PEER_CONFIG = {
+    debug: 0,
+    config: {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun2.l.google.com:19302" }
+      ]
+    }
+  };
+
   const remoteVideo = document.getElementById("remoteVideo");
   const overlay = document.getElementById("overlay");
   const msgText = document.getElementById("msgText");
@@ -53,7 +64,6 @@
   const emptyStream = new MediaStream();
   let peer = null;
   let retryTimer = null;
-  let hasStream = false;
 
   function syncMuteButton() {
     btnMuteToggle.textContent = remoteVideo.muted ? "🔇 Sunet OFF" : "🔊 Sunet ON";
@@ -72,37 +82,49 @@
       peer = null;
     }
 
-    hasStream = false;
     btnMuteToggle.classList.remove("show");
-    setStatus("CONECTARE...", false, "Se inițializează conexiunea...");
-    peer = new Peer(undefined, { debug: 0 });
+    overlay.classList.remove("hidden");
+    msgText.textContent = "Se conectează la transmisiunea live...";
+    setStatus("CONECTARE...", false, "Inițializare PeerJS...");
+
+    peer = new Peer(undefined, PEER_CONFIG);
 
     peer.on("open", (myId) => {
-      setStatus("APELARE LIVE...", false, "Viewer: " + myId + " -> Room: " + ROOM_ID);
+      setStatus("APELARE LIVE...", false, "Viewer: " + myId + " -> Apelăm: " + ROOM_ID);
       const call = peer.call(ROOM_ID, emptyStream);
 
       if (!call) {
-        scheduleRetry("Nu s-a putut iniția apelul.");
+        scheduleRetry("Nu s-a putut crea apelul.");
         return;
       }
 
+      if (call.peerConnection) {
+        call.peerConnection.oniceconnectionstatechange = () => {
+          const st = call.peerConnection.iceConnectionState;
+          if (!remoteVideo.srcObject) {
+            setStatus("ICE: " + st.toUpperCase(), false, "Stare conexiune rețea: " + st);
+          }
+          if (st === "failed" || st === "disconnected") {
+            scheduleRetry("Conexiunea media a picat (" + st + "). Reîncercăm...");
+          }
+        };
+      }
+
       call.on("stream", (stream) => {
-        hasStream = true;
         remoteVideo.srcObject = stream;
         remoteVideo.muted = true;
         remoteVideo.play().catch(() => {});
-        setStatus("ON AIR LIVE", true, "Conectat la transmisie");
+        setStatus("ON AIR LIVE", true, "Flux video/audio activ");
         btnMuteToggle.classList.add("show");
         syncMuteButton();
         overlay.classList.add("hidden");
       });
 
       call.on("close", () => {
-        hasStream = false;
         btnMuteToggle.classList.remove("show");
         overlay.classList.remove("hidden");
         msgText.textContent = "Transmisia s-a oprit. Reîncercăm...";
-        scheduleRetry("Apel închis");
+        scheduleRetry("Apel închis de gazdă");
       });
 
       call.on("error", (err) => {
@@ -111,10 +133,9 @@
     });
 
     peer.on("error", (err) => {
-      hasStream = false;
       btnMuteToggle.classList.remove("show");
       overlay.classList.remove("hidden");
-      msgText.textContent = "Gazda nu este online momentan. Reîncercăm automat...";
+      msgText.textContent = "Nu se poate conecta la gazdă momentan. Reîncercăm...";
       scheduleRetry("Peer error: " + (err?.type || err?.message || err));
     });
   }
@@ -122,7 +143,7 @@
   function scheduleRetry(reason) {
     setStatus("AȘTEPTARE LIVE", false, reason);
     clearTimeout(retryTimer);
-    retryTimer = setTimeout(connect, 3500);
+    retryTimer = setTimeout(connect, 4000);
   }
 
   async function enableSoundAndEnter() {
@@ -134,8 +155,7 @@
       } catch (_) {}
       overlay.classList.add("hidden");
     } else {
-      msgText.textContent = "Încă se așteaptă imaginea de pe telefon... Sunetul va fi activat imediat ce intră stream-ul.";
-      overlay.classList.add("hidden");
+      msgText.textContent = "Încă așteptăm fluxul de la telefon...";
     }
   }
 
