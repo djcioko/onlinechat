@@ -15,7 +15,7 @@
   .badge.live{background:#c1392b;border-color:#ff7262;color:#fff;font-weight:bold}
   .mute-fab{position:fixed;bottom:12px;right:12px;z-index:6;padding:8px 12px;border-radius:20px;border:1px solid #5aa0d0;background:rgba(15,38,54,.9);color:#eaf6ff;font-size:12px;cursor:pointer;display:none}
   .mute-fab.show{display:inline-block}
-  .overlay{position:fixed;inset:0;background:rgba(7,16,24,.9);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;z-index:10}
+  .overlay{position:fixed;inset:0;background:rgba(7,16,24,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;z-index:10}
   .overlay.hidden{display:none}
   .btn-main{padding:12px 20px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
   .msg{font-size:13px;color:#9bb6c9;max-width:440px}
@@ -75,6 +75,17 @@
     if (info) subText.textContent = info;
   }
 
+  function attachRemoteStream(stream) {
+    if (!stream) return;
+    remoteVideo.srcObject = stream;
+    remoteVideo.muted = true;
+    remoteVideo.play().catch(() => {});
+    setStatus("ON AIR LIVE", true, "Flux video/audio activ");
+    btnMuteToggle.classList.add("show");
+    syncMuteButton();
+    overlay.classList.add("hidden");
+  }
+
   function connect() {
     clearTimeout(retryTimer);
     if (peer) {
@@ -101,24 +112,20 @@
       if (call.peerConnection) {
         call.peerConnection.oniceconnectionstatechange = () => {
           const st = call.peerConnection.iceConnectionState;
-          if (!remoteVideo.srcObject) {
-            setStatus("ICE: " + st.toUpperCase(), false, "Stare conexiune rețea: " + st);
-          }
-          if (st === "failed" || st === "disconnected") {
+          subText.textContent = "Stare conexiune rețea: " + st;
+          if (st === "connected" || st === "completed") {
+            const receivers = call.peerConnection.getReceivers?.() || [];
+            const tracks = receivers.map(r => r.track).filter(Boolean);
+            if (tracks.length && !remoteVideo.srcObject) {
+              attachRemoteStream(new MediaStream(tracks));
+            }
+          } else if (st === "failed" || st === "disconnected") {
             scheduleRetry("Conexiunea media a picat (" + st + "). Reîncercăm...");
           }
         };
       }
 
-      call.on("stream", (stream) => {
-        remoteVideo.srcObject = stream;
-        remoteVideo.muted = true;
-        remoteVideo.play().catch(() => {});
-        setStatus("ON AIR LIVE", true, "Flux video/audio activ");
-        btnMuteToggle.classList.add("show");
-        syncMuteButton();
-        overlay.classList.add("hidden");
-      });
+      call.on("stream", attachRemoteStream);
 
       call.on("close", () => {
         btnMuteToggle.classList.remove("show");
@@ -153,10 +160,8 @@
       try {
         await remoteVideo.play();
       } catch (_) {}
-      overlay.classList.add("hidden");
-    } else {
-      msgText.textContent = "Încă așteptăm fluxul de la telefon...";
     }
+    overlay.classList.add("hidden");
   }
 
   btnSound.addEventListener("click", enableSoundAndEnter);
