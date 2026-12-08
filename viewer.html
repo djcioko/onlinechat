@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 <title>ONLINECHAT — LIVE VIEWER</title>
-<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{width:100%;height:100%;background:#071018;color:#eaf6ff;font-family:sans-serif;overflow:hidden}
@@ -63,6 +63,7 @@
 
   const emptyStream = new MediaStream();
   let peer = null;
+  let dataConn = null;
   let retryTimer = null;
 
   function syncMuteButton() {
@@ -78,7 +79,6 @@
   function attachRemoteStream(stream) {
     if (!stream) return;
     remoteVideo.srcObject = stream;
-    remoteVideo.muted = true;
     remoteVideo.play().catch(() => {});
     setStatus("ON AIR LIVE", true, "Flux video/audio activ");
     btnMuteToggle.classList.add("show");
@@ -88,6 +88,10 @@
 
   function connect() {
     clearTimeout(retryTimer);
+    if (dataConn) {
+      try { dataConn.close(); } catch (_) {}
+      dataConn = null;
+    }
     if (peer) {
       try { peer.destroy(); } catch (_) {}
       peer = null;
@@ -101,7 +105,13 @@
     peer = new Peer(undefined, PEER_CONFIG);
 
     peer.on("open", (myId) => {
-      setStatus("APELARE LIVE...", false, "Viewer: " + myId + " -> Apelăm: " + ROOM_ID);
+      setStatus("APELARE LIVE...", false, "Viewer: " + myId + " -> Room: " + ROOM_ID);
+
+      dataConn = peer.connect(ROOM_ID, { reliable: true });
+      dataConn.on("open", () => {
+        try { dataConn.send({ action: "requestStream" }); } catch (_) {}
+      });
+
       const call = peer.call(ROOM_ID, emptyStream, {
         offerToReceiveAudio: true,
         offerToReceiveVideo: true
@@ -113,16 +123,22 @@
       }
 
       if (call.peerConnection) {
+        call.peerConnection.ontrack = (ev) => {
+          if (ev.streams && ev.streams[0]) {
+            attachRemoteStream(ev.streams[0]);
+          } else if (ev.track) {
+            const current = remoteVideo.srcObject instanceof MediaStream
+              ? remoteVideo.srcObject
+              : new MediaStream();
+            current.addTrack(ev.track);
+            attachRemoteStream(current);
+          }
+        };
+
         call.peerConnection.oniceconnectionstatechange = () => {
           const st = call.peerConnection.iceConnectionState;
           subText.textContent = "Stare conexiune rețea: " + st;
-          if (st === "connected" || st === "completed") {
-            const receivers = call.peerConnection.getReceivers?.() || [];
-            const tracks = receivers.map(r => r.track).filter(Boolean);
-            if (tracks.length && !remoteVideo.srcObject) {
-              attachRemoteStream(new MediaStream(tracks));
-            }
-          } else if (st === "failed" || st === "disconnected") {
+          if (st === "failed" || st === "disconnected") {
             scheduleRetry("Conexiunea media a picat (" + st + "). Reîncercăm...");
           }
         };
@@ -140,6 +156,11 @@
       call.on("error", (err) => {
         scheduleRetry("Eroare apel: " + (err?.message || err));
       });
+    });
+
+    peer.on("call", (incomingCall) => {
+      incomingCall.answer();
+      incomingCall.on("stream", attachRemoteStream);
     });
 
     peer.on("error", (err) => {
@@ -178,6 +199,9 @@
 
   window.addEventListener("beforeunload", () => {
     clearTimeout(retryTimer);
+    if (dataConn) {
+      try { dataConn.close(); } catch (_) {}
+    }
     if (peer) {
       try { peer.destroy(); } catch (_) {}
     }
