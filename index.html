@@ -244,17 +244,21 @@
   }
 
   function initMediaPipe() {
-    if (selfieSegmentation || typeof SelfieSegmentation === "undefined") return;
-    selfieSegmentation = new SelfieSegmentation({
-      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`
-    });
-    selfieSegmentation.setOptions({ modelSelection: 1, selfieMode: true });
-    selfieSegmentation.onResults((results) => {
-      mpBusy = false;
-      if (results.segmentationMask) {
-        latestMask = results.segmentationMask;
-      }
-    });
+    try {
+      if (selfieSegmentation || typeof SelfieSegmentation === "undefined") return;
+      selfieSegmentation = new SelfieSegmentation({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`
+      });
+      selfieSegmentation.setOptions({ modelSelection: 1, selfieMode: true });
+      selfieSegmentation.onResults((results) => {
+        mpBusy = false;
+        if (results && results.segmentationMask) {
+          latestMask = results.segmentationMask;
+        }
+      });
+    } catch (_) {
+      selfieSegmentation = null;
+    }
   }
 
   function ensurePipeline() {
@@ -288,7 +292,11 @@
           if (aiCutActive && selfieSegmentation) {
             if (!mpBusy) {
               mpBusy = true;
-              selfieSegmentation.send({ image: rawVideo }).catch(() => { mpBusy = false; });
+              try {
+                selfieSegmentation.send({ image: rawVideo }).catch(() => { mpBusy = false; });
+              } catch (_) {
+                mpBusy = false;
+              }
             }
             drawCutPersonOntoStage(targetW, targetH, latestMask);
           } else {
@@ -307,6 +315,34 @@
     }
   }
 
+  async function requestCameraStream() {
+    const land = isScreenLandscape();
+    const preferred = {
+      video: {
+        facingMode: { ideal: facingMode },
+        width: { ideal: land ? 1280 : 720 },
+        height: { ideal: land ? 720 : 1280 }
+      },
+      audio: { echoCancellation: true, noiseSuppression: true }
+    };
+
+    try {
+      return await navigator.mediaDevices.getUserMedia(preferred);
+    } catch (_) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode } },
+          audio: true
+        });
+      } catch (__) {
+        return await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: true
+        });
+      }
+    }
+  }
+
   async function captureCamera() {
     if (rawStream) {
       for (const t of rawStream.getTracks()) {
@@ -315,16 +351,7 @@
       rawStream = null;
     }
 
-    const land = isScreenLandscape();
-    rawStream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: facingMode },
-        width: { ideal: land ? 1280 : 720 },
-        height: { ideal: land ? 720 : 1280 }
-      },
-      audio: { echoCancellation: true, noiseSuppression: true }
-    });
-
+    rawStream = await requestCameraStream();
     rawVideo.srcObject = rawStream;
     await rawVideo.play().catch(() => {});
 
@@ -348,4 +375,154 @@
     refreshViewers();
 
     const cleanup = () => {
-      activeCalls.delete(
+      activeCalls.delete(call);
+      refreshViewers();
+    };
+    call.on("close", cleanup);
+    call.on("error", cleanup);
+  }
+
+  async function startLive() {
+    try {
+      peerBadge.textContent = "Peer: pornire...";
+      syncStageOrientation();
+      ensurePipeline();
+      await captureCamera();
+
+      peer = new Peer(ROOM_ID, PEER_CONFIG);
+
+      peer.on("open", (id) => {
+        peerBadge.textContent = "Peer: conectat (" + id + ")";
+        setUiLive(true);
+        infoText.textContent = "Emiti live pe ID: " + id;
+      });
+
+      peer.on("connection", (conn) => {
+        conn.on("data", (msg) => {
+          if (msg && msg.action === "requestStream" && conn.peer) {
+            sendStreamToPeer(conn.peer);
+          }
+        });
+      });
+
+      peer.on("call", (call) => {
+        if (!broadcastStream) return;
+        call.answer(broadcastStream);
+        activeCalls.add(call);
+        refreshViewers();
+
+        call.on("stream", (guestStream) => {
+          if (guestVideo && guestStream && guestStream.getVideoTracks().length > 0) {
+            guestVideo.srcObject = guestStream;
+            guestVideo.style.display = "block";
+            guestVideo.play().catch(() => {});
+          }
+        });
+
+        const cleanup = () => {
+          hideGuestBox();
+          activeCalls.delete(call);
+          refreshViewers();
+        };
+        call.on("close", cleanup);
+        call.on("error", cleanup);
+      });
+
+      peer.on("error", (err) => {
+        peerBadge.textContent = "Peer: eroare";
+        infoText.textContent = "Eroare PeerJS: " + (err?.type || err?.message || err);
+      });
+    } catch (err) {
+      peerBadge.textContent = "Peer: eroare cameră";
+      infoText.textContent = "Nu s-a putut porni camera/microfonul: " + (err?.name || "") + " - " + (err?.message || err);
+      setUiLive(false);
+    }
+  }
+
+  async function flipCamera() {
+    facingMode = facingMode === "user" ? "environment" : "user";
+    try {
+      await captureCamera();
+    } catch (err) {
+      infoText.textContent = "Eroare la schimbarea camerei: " + (err?.message || err);
+    }
+  }
+
+  function stopLive() {
+    clearInterval(drawTimer);
+    drawTimer = null;
+    latestMask = null;
+    hideGuestBox();
+
+    for (const call of [...activeCalls]) {
+      try { call.close(); } catch (_) {}
+      activeCalls.delete(call);
+    }
+    refreshViewers();
+
+    if (rawStream) {
+      for (const track of rawStream.getTracks()) {
+        try { track.stop(); } catch (_) {}
+      }
+      rawStream = null;
+    }
+    rawVideo.srcObject = null;
+
+    if (peer) {
+      try { peer.destroy(); } catch (_) {}
+      peer = null;
+    }
+
+    peerBadge.textContent = "Peer: oprit";
+    setUiLive(false);
+    infoText.textContent = "Transmisia este oprită. Room ID: " + ROOM_ID;
+  }
+
+  btnAiCut.addEventListener("click", () => {
+    aiCutActive = !aiCutActive;
+    btnAiCut.textContent = aiCutActive ? "✂️ AI Cut ON" : "✂️ AI Cut OFF";
+    btnAiCut.classList.toggle("on", aiCutActive);
+    if (aiCutActive) initMediaPipe();
+  });
+
+  btnBgClub.addEventListener("click", () => {
+    bgMode = "club";
+    markBgButton(btnBgClub);
+  });
+
+  btnUploadFoto.addEventListener("click", () => fileFoto.click());
+  fileFoto.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const img = new Image();
+    img.onload = () => {
+      customBgImage = img;
+      bgMode = "foto";
+      markBgButton(btnUploadFoto);
+    };
+    img.src = URL.createObjectURL(f);
+  });
+
+  btnUploadVideo.addEventListener("click", () => fileVideo.click());
+  fileVideo.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    bgVideoElem.src = URL.createObjectURL(f);
+    bgVideoElem.loop = true;
+    bgVideoElem.muted = true;
+    bgVideoElem.play().catch(() => {});
+    customBgVideo = bgVideoElem;
+    bgMode = "video";
+    markBgButton(btnUploadVideo);
+  });
+
+  window.addEventListener("resize", syncStageOrientation);
+  window.addEventListener("orientationchange", syncStageOrientation);
+  btnStart.addEventListener("click", startLive);
+  btnFlip.addEventListener("click", flipCamera);
+  btnStop.addEventListener("click", stopLive);
+  window.addEventListener("beforeunload", stopLive);
+})();
+</script>
+</body>
+</html>
