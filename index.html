@@ -4,7 +4,7 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 <title>ONLINECHAT — EMISIE LIVE</title>
-<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   body{min-height:100vh;background:#071018;color:#eaf6ff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;gap:14px}
@@ -14,7 +14,8 @@
   .box{width:100%;max-width:420px;aspect-ratio:9/16;background:#000;border-radius:14px;overflow:hidden;border:1px solid #2b5c7d}
   video{width:100%;height:100%;object-fit:cover;display:block}
   .controls{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;width:100%;max-width:420px}
-  button{flex:1;min-width:130px;min-height:46px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
+  button{flex:1;min-width:115px;min-height:46px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
+  button.alt{background:#184a6e}
   button.stop{background:#c1392b}
   button:disabled{opacity:.5;cursor:not-allowed}
   .info{font-size:12px;color:#9bb6c9;text-align:center;max-width:420px;word-break:break-all}
@@ -29,10 +30,12 @@
 
   <div class="box">
     <video id="localVideo" autoplay playsinline muted></video>
+    <video id="rawVideo" autoplay playsinline muted style="display:none;"></video>
   </div>
 
   <div class="controls">
     <button id="btnStart" type="button">📷 Pornește Live</button>
+    <button id="btnFlip" type="button" class="alt" disabled>🔄 Cameră</button>
     <button id="btnStop" type="button" class="stop" disabled>⏹ Oprește</button>
   </div>
 
@@ -41,17 +44,38 @@
 <script>
 (function () {
   const ROOM_ID = "djcioko-onlinechat-live";
+  const PEER_CONFIG = {
+    debug: 0,
+    config: {
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun2.l.google.com:19302" }
+      ]
+    }
+  };
 
   const localVideo = document.getElementById("localVideo");
+  const rawVideo = document.getElementById("rawVideo");
   const btnStart = document.getElementById("btnStart");
+  const btnFlip = document.getElementById("btnFlip");
   const btnStop = document.getElementById("btnStop");
   const peerBadge = document.getElementById("peerBadge");
   const liveBadge = document.getElementById("liveBadge");
   const viewersCount = document.getElementById("viewersCount");
   const infoText = document.getElementById("infoText");
 
-  let localStream = null;
+  let rawStream = null;
+  let broadcastStream = null;
   let peer = null;
+  let facingMode = "user";
+  let audioCtx = null;
+  let audioDest = null;
+  let audioSrcNode = null;
+  let canvasEl = null;
+  let canvasCtx = null;
+  let drawTimer = null;
+
   const activeCalls = new Set();
 
   function refreshViewers() {
@@ -62,20 +86,104 @@
     liveBadge.textContent = isLive ? "ON AIR LIVE" : "OFFLINE";
     liveBadge.classList.toggle("live", isLive);
     btnStart.disabled = isLive;
+    btnFlip.disabled = !isLive;
     btnStop.disabled = !isLive;
+  }
+
+  function ensurePipeline() {
+    if (!canvasEl) {
+      canvasEl = document.createElement("canvas");
+      canvasEl.width = 720;
+      canvasEl.height = 1280;
+      canvasCtx = canvasEl.getContext("2d", { alpha: false });
+    }
+
+    if (!audioCtx) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContextClass();
+      audioDest = audioCtx.createMediaStreamDestination();
+
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.value = 1;
+      gain.gain.value = 0.0001;
+      osc.connect(gain);
+      gain.connect(audioDest);
+      osc.start();
+    }
+
+    if (!drawTimer) {
+      drawTimer = setInterval(() => {
+        if (rawVideo.readyState >= 2 && rawVideo.videoWidth > 0 && rawVideo.videoHeight > 0) {
+          if (canvasEl.width !== rawVideo.videoWidth || canvasEl.height !== rawVideo.videoHeight) {
+            canvasEl.width = rawVideo.videoWidth;
+            canvasEl.height = rawVideo.videoHeight;
+          }
+          canvasCtx.drawImage(rawVideo, 0, 0, canvasEl.width, canvasEl.height);
+        }
+      }, 40);
+    }
+
+    if (!broadcastStream) {
+      const vTrack = canvasEl.captureStream(25).getVideoTracks()[0];
+      const aTrack = audioDest.stream.getAudioTracks()[0];
+      broadcastStream = new MediaStream([vTrack, aTrack]);
+    }
+  }
+
+  async function captureCamera() {
+    if (rawStream) {
+      for (const t of rawStream.getTracks()) {
+        try { t.stop(); } catch (_) {}
+      }
+      rawStream = null;
+    }
+
+    rawStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facingMode }, width: { ideal: 720 }, height: { ideal: 1280 } },
+      audio: { echoCancellation: true, noiseSuppression: true }
+    });
+
+    rawVideo.srcObject = rawStream;
+    await rawVideo.play().catch(() => {});
+
+    if (audioCtx && audioCtx.state === "suspended") {
+      await audioCtx.resume().catch(() => {});
+    }
+    if (audioSrcNode) {
+      try { audioSrcNode.disconnect(); } catch (_) {}
+    }
+    if (audioCtx && audioDest) {
+      audioSrcNode = audioCtx.createMediaStreamSource(rawStream);
+      audioSrcNode.connect(audioDest);
+    }
+  }
+
+  function sendStreamToPeer(targetPeerId) {
+    if (!peer || peer.destroyed || !broadcastStream) return;
+    const call = peer.call(targetPeerId, broadcastStream);
+    if (!call) return;
+    activeCalls.add(call);
+    refreshViewers();
+
+    const cleanup = () => {
+      activeCalls.delete(call);
+      refreshViewers();
+    };
+    call.on("close", cleanup);
+    call.on("error", cleanup);
   }
 
   async function startLive() {
     try {
       peerBadge.textContent = "Peer: pornire...";
-      localStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 720 }, height: { ideal: 1280 } },
-        audio: { echoCancellation: true, noiseSuppression: true }
-      });
+      ensurePipeline();
+      await captureCamera();
 
-      localVideo.srcObject = localStream;
+      localVideo.srcObject = broadcastStream;
+      await localVideo.play().catch(() => {});
 
-      peer = new Peer(ROOM_ID, { debug: 1 });
+      peer = new Peer(ROOM_ID, PEER_CONFIG);
 
       peer.on("open", (id) => {
         peerBadge.textContent = "Peer: conectat (" + id + ")";
@@ -83,18 +191,26 @@
         infoText.textContent = "Emiti live pe ID: " + id;
       });
 
+      peer.on("connection", (conn) => {
+        conn.on("data", (msg) => {
+          if (msg && msg.action === "requestStream" && conn.peer) {
+            sendStreamToPeer(conn.peer);
+          }
+        });
+      });
+
       peer.on("call", (call) => {
-        if (!localStream) return;
-        call.answer(localStream);
+        if (!broadcastStream) return;
+        call.answer(broadcastStream);
         activeCalls.add(call);
         refreshViewers();
 
-        const cleanupCall = () => {
+        const cleanup = () => {
           activeCalls.delete(call);
           refreshViewers();
         };
-        call.on("close", cleanupCall);
-        call.on("error", cleanupCall);
+        call.on("close", cleanup);
+        call.on("error", cleanup);
       });
 
       peer.on("error", (err) => {
@@ -108,19 +224,32 @@
     }
   }
 
+  async function flipCamera() {
+    facingMode = facingMode === "user" ? "environment" : "user";
+    try {
+      await captureCamera();
+    } catch (err) {
+      infoText.textContent = "Eroare la schimbarea camerei: " + (err?.message || err);
+    }
+  }
+
   function stopLive() {
+    clearInterval(drawTimer);
+    drawTimer = null;
+
     for (const call of [...activeCalls]) {
       try { call.close(); } catch (_) {}
       activeCalls.delete(call);
     }
     refreshViewers();
 
-    if (localStream) {
-      for (const track of localStream.getTracks()) {
+    if (rawStream) {
+      for (const track of rawStream.getTracks()) {
         try { track.stop(); } catch (_) {}
       }
-      localStream = null;
+      rawStream = null;
     }
+    rawVideo.srcObject = null;
     localVideo.srcObject = null;
 
     if (peer) {
@@ -134,6 +263,7 @@
   }
 
   btnStart.addEventListener("click", startLive);
+  btnFlip.addEventListener("click", flipCamera);
   btnStop.addEventListener("click", stopLive);
   window.addEventListener("beforeunload", stopLive);
 })();
