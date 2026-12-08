@@ -102,7 +102,10 @@
 
     peer.on("open", (myId) => {
       setStatus("APELARE LIVE...", false, "Viewer: " + myId + " -> Apelăm: " + ROOM_ID);
-      const call = peer.call(ROOM_ID, emptyStream);
+      const call = peer.call(ROOM_ID, emptyStream, {
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true
+      });
 
       if (!call) {
         scheduleRetry("Nu s-a putut crea apelul.");
