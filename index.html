@@ -5,21 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 <title>DJCIOKO — EMISIE LIVE</title>
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
-  body{min-height:100vh;background:#071018;color:#eaf6ff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;gap:14px}
-  .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
-  .badge{padding:6px 12px;border-radius:20px;font-size:13px;background:#0f2636;border:1px solid #2b5c7d}
+  body{min-height:100vh;background:#071018;color:#eaf6ff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;padding:14px;gap:12px}
+  .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center}
+  .badge{padding:6px 12px;border-radius:20px;font-size:12px;background:#0f2636;border:1px solid #2b5c7d}
   .badge.live{background:#c1392b;border-color:#ff7262;color:#fff;font-weight:bold}
-  .box{position:relative;width:100%;max-width:420px;aspect-ratio:9/16;background:#000;border-radius:14px;overflow:hidden;border:1px solid #2b5c7d}
-  video{width:100%;height:100%;object-fit:cover;display:block}
-  #guestVideo{position:absolute;right:10px;bottom:10px;width:110px;height:150px;object-fit:cover;border-radius:10px;border:2px solid #4ade80;display:none;background:#111}
-  .controls{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;width:100%;max-width:420px}
-  button{flex:1;min-width:115px;min-height:46px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:14px;font-weight:bold;cursor:pointer}
+  .box{position:relative;width:100%;max-width:420px;aspect-ratio:9/16;background:#000;border-radius:14px;overflow:hidden;border:1px solid #2b5c7d;transition:aspect-ratio .2s ease}
+  .box.landscape{max-width:640px;aspect-ratio:16/9}
+  canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:block}
+  video.raw{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  #guestVideo{position:absolute;right:10px;bottom:10px;width:110px;height:150px;object-fit:cover;border-radius:10px;border:2px solid #4ade80;display:none;background:#111;z-index:4}
+  .controls,.tools{display:grid;grid-template-columns:repeat(2,minmax(120px,1fr));gap:8px;width:100%;max-width:440px}
+  button{min-height:44px;border:0;border-radius:10px;background:#2678b5;color:#fff;font-size:13px;font-weight:bold;cursor:pointer;padding:8px 10px}
   button.alt{background:#184a6e}
-  button.stop{background:#c1392b}
+  button.stop{background:#c1392b;grid-column:1 / -1}
+  button.on{outline:2px solid #4ade80;background:#155e75}
   button:disabled{opacity:.5;cursor:not-allowed}
-  .info{font-size:12px;color:#9bb6c9;text-align:center;max-width:420px;word-break:break-all}
+  .info{font-size:12px;color:#9bb6c9;text-align:center;max-width:440px;word-break:break-word}
 </style>
 </head>
 <body>
@@ -29,9 +33,10 @@
     <span class="badge">👁 <span id="viewersCount">0</span></span>
   </div>
 
-  <div class="box">
-    <video id="localVideo" autoplay playsinline muted></video>
-    <video id="rawVideo" autoplay playsinline muted style="display:none;"></video>
+  <div class="box" id="stageBox">
+    <video id="rawVideo" class="raw" autoplay playsinline muted></video>
+    <video id="bgVideoElem" class="raw" playsinline loop muted></video>
+    <canvas id="stageCanvas" width="720" height="1280"></canvas>
     <video id="guestVideo" autoplay playsinline></video>
   </div>
 
@@ -40,6 +45,16 @@
     <button id="btnFlip" type="button" class="alt" disabled>🔄 Cameră</button>
     <button id="btnStop" type="button" class="stop" disabled>⏹ Oprește</button>
   </div>
+
+  <div class="tools">
+    <button id="btnAiCut" type="button" class="alt">✂️ AI Cut OFF</button>
+    <button id="btnBgClub" type="button" class="alt on">🎵 Fundal Club</button>
+    <button id="btnUploadFoto" type="button" class="alt">📁 Upload Foto</button>
+    <button id="btnUploadVideo" type="button" class="alt">🎥 Upload Video</button>
+  </div>
+
+  <input type="file" id="fileFoto" accept="image/*" hidden/>
+  <input type="file" id="fileVideo" accept="video/*" hidden/>
 
   <div class="info" id="infoText">Room ID: djcioko-onlinechat-live</div>
 
@@ -66,12 +81,25 @@
     }
   };
 
-  const localVideo = document.getElementById("localVideo");
+  const stageBox = document.getElementById("stageBox");
   const rawVideo = document.getElementById("rawVideo");
+  const bgVideoElem = document.getElementById("bgVideoElem");
+  const stageCanvas = document.getElementById("stageCanvas");
+  const ctx = stageCanvas.getContext("2d", { alpha: false });
+  const personLayer = document.createElement("canvas");
+  const pctx = personLayer.getContext("2d");
   const guestVideo = document.getElementById("guestVideo");
+
   const btnStart = document.getElementById("btnStart");
   const btnFlip = document.getElementById("btnFlip");
   const btnStop = document.getElementById("btnStop");
+  const btnAiCut = document.getElementById("btnAiCut");
+  const btnBgClub = document.getElementById("btnBgClub");
+  const btnUploadFoto = document.getElementById("btnUploadFoto");
+  const btnUploadVideo = document.getElementById("btnUploadVideo");
+  const fileFoto = document.getElementById("fileFoto");
+  const fileVideo = document.getElementById("fileVideo");
+
   const peerBadge = document.getElementById("peerBadge");
   const liveBadge = document.getElementById("liveBadge");
   const viewersCount = document.getElementById("viewersCount");
@@ -81,14 +109,61 @@
   let broadcastStream = null;
   let peer = null;
   let facingMode = "user";
+  let aiCutActive = false;
+  let mpBusy = false;
+  let selfieSegmentation = null;
+
   let audioCtx = null;
   let audioDest = null;
   let audioSrcNode = null;
-  let canvasEl = null;
-  let canvasCtx = null;
   let drawTimer = null;
 
+  let bgMode = "club"; // "club" | "foto" | "video"
+  let customBgImage = null;
+  let customBgVideo = null;
+
   const activeCalls = new Set();
+
+  function createClubBg(w, h) {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const b = c.getContext("2d");
+    b.fillStyle = "#050510";
+    b.fillRect(0, 0, w, h);
+    const grad = b.createRadialGradient(w / 2, h / 2, 40, w / 2, h / 2, Math.max(w, h) * 0.75);
+    grad.addColorStop(0, "#ff0055");
+    grad.addColorStop(1, "#002244");
+    b.fillStyle = grad;
+    b.fillRect(0, 0, w, h);
+    b.strokeStyle = "rgba(255,255,255,0.18)";
+    b.lineWidth = 4;
+    b.beginPath();
+    b.arc(w / 2, h / 2, Math.min(w, h) * 0.25, 0, Math.PI * 2);
+    b.stroke();
+    b.beginPath();
+    b.arc(w / 2, h / 2, Math.min(w, h) * 0.42, 0, Math.PI * 2);
+    b.stroke();
+    return c;
+  }
+
+  let clubBgCanvas = createClubBg(720, 1280);
+
+  function markBgButton(activeId) {
+    [btnBgClub, btnUploadFoto, btnUploadVideo].forEach((b) => b.classList.remove("on"));
+    if (activeId) activeId.classList.add("on");
+  }
+
+  function isScreenLandscape() {
+    if (screen.orientation && typeof screen.orientation.type === "string") {
+      return screen.orientation.type.startsWith("landscape");
+    }
+    return window.innerWidth > window.innerHeight;
+  }
+
+  function syncStageOrientation() {
+    stageBox.classList.toggle("landscape", isScreenLandscape());
+  }
 
   function refreshViewers() {
     viewersCount.textContent = String(activeCalls.size);
@@ -109,14 +184,79 @@
     }
   }
 
-  function ensurePipeline() {
-    if (!canvasEl) {
-      canvasEl = document.createElement("canvas");
-      canvasEl.width = 720;
-      canvasEl.height = 1280;
-      canvasCtx = canvasEl.getContext("2d", { alpha: false });
+  function drawFittedVideo(targetCtx, w, h) {
+    const vidRatio = rawVideo.videoWidth / rawVideo.videoHeight;
+    const canvasRatio = w / h;
+    let drawW = w;
+    let drawH = h;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (vidRatio > canvasRatio) {
+      drawH = Math.round(w / vidRatio);
+      offsetY = Math.round((h - drawH) / 2);
+    } else {
+      drawW = Math.round(h * vidRatio);
+      offsetX = Math.round((w - drawW) / 2);
     }
 
+    targetCtx.save();
+    if (facingMode === "user") {
+      targetCtx.translate(w, 0);
+      targetCtx.scale(-1, 1);
+      targetCtx.drawImage(rawVideo, w - offsetX - drawW, offsetY, drawW, drawH);
+    } else {
+      targetCtx.drawImage(rawVideo, offsetX, offsetY, drawW, drawH);
+    }
+    targetCtx.restore();
+  }
+
+  function drawActiveBackground(w, h) {
+    if (bgMode === "video" && customBgVideo && customBgVideo.readyState >= 2) {
+      ctx.drawImage(customBgVideo, 0, 0, w, h);
+    } else if (bgMode === "foto" && customBgImage && customBgImage.complete) {
+      ctx.drawImage(customBgImage, 0, 0, w, h);
+    } else {
+      if (clubBgCanvas.width !== w || clubBgCanvas.height !== h) {
+        clubBgCanvas = createClubBg(w, h);
+      }
+      ctx.drawImage(clubBgCanvas, 0, 0, w, h);
+    }
+  }
+
+  function renderSegmentedFrame(mask) {
+    const w = stageCanvas.width;
+    const h = stageCanvas.height;
+    drawActiveBackground(w, h);
+    if (rawVideo.readyState < 2 || !rawVideo.videoWidth || !rawVideo.videoHeight) return;
+
+    if (personLayer.width !== w || personLayer.height !== h) {
+      personLayer.width = w;
+      personLayer.height = h;
+    }
+    pctx.clearRect(0, 0, w, h);
+    drawFittedVideo(pctx, w, h);
+    pctx.globalCompositeOperation = "destination-in";
+    pctx.drawImage(mask, 0, 0, w, h);
+    pctx.globalCompositeOperation = "source-over";
+    ctx.drawImage(personLayer, 0, 0);
+  }
+
+  function initMediaPipe() {
+    if (typeof SelfieSegmentation === "undefined") return;
+    selfieSegmentation = new SelfieSegmentation({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`
+    });
+    selfieSegmentation.setOptions({ modelSelection: 1, selfieMode: false });
+    selfieSegmentation.onResults((results) => {
+      mpBusy = false;
+      if (aiCutActive && results.segmentationMask) {
+        renderSegmentedFrame(results.segmentationMask);
+      }
+    });
+  }
+
+  function ensurePipeline() {
     if (!audioCtx) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AudioContextClass();
@@ -133,18 +273,33 @@
 
     if (!drawTimer) {
       drawTimer = setInterval(() => {
+        syncStageOrientation();
         if (rawVideo.readyState >= 2 && rawVideo.videoWidth > 0 && rawVideo.videoHeight > 0) {
-          if (canvasEl.width !== rawVideo.videoWidth || canvasEl.height !== rawVideo.videoHeight) {
-            canvasEl.width = rawVideo.videoWidth;
-            canvasEl.height = rawVideo.videoHeight;
+          const land = isScreenLandscape();
+          const targetW = land ? 1280 : 720;
+          const targetH = land ? 720 : 1280;
+
+          if (stageCanvas.width !== targetW || stageCanvas.height !== targetH) {
+            stageCanvas.width = targetW;
+            stageCanvas.height = targetH;
           }
-          canvasCtx.drawImage(rawVideo, 0, 0, canvasEl.width, canvasEl.height);
+
+          if (aiCutActive && selfieSegmentation) {
+            if (!mpBusy) {
+              mpBusy = true;
+              selfieSegmentation.send({ image: rawVideo }).catch(() => { mpBusy = false; });
+            }
+          } else {
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0, 0, targetW, targetH);
+            drawFittedVideo(ctx, targetW, targetH);
+          }
         }
       }, 40);
     }
 
     if (!broadcastStream) {
-      const vTrack = canvasEl.captureStream(25).getVideoTracks()[0];
+      const vTrack = stageCanvas.captureStream(25).getVideoTracks()[0];
       const aTrack = audioDest.stream.getAudioTracks()[0];
       broadcastStream = new MediaStream([vTrack, aTrack]);
     }
@@ -158,8 +313,13 @@
       rawStream = null;
     }
 
+    const land = isScreenLandscape();
     rawStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: facingMode }, width: { ideal: 720 }, height: { ideal: 1280 } },
+      video: {
+        facingMode: { ideal: facingMode },
+        width: { ideal: land ? 1280 : 720 },
+        height: { ideal: land ? 720 : 1280 }
+      },
       audio: { echoCancellation: true, noiseSuppression: true }
     });
 
@@ -196,11 +356,10 @@
   async function startLive() {
     try {
       peerBadge.textContent = "Peer: pornire...";
+      syncStageOrientation();
+      initMediaPipe();
       ensurePipeline();
       await captureCamera();
-
-      localVideo.srcObject = broadcastStream;
-      await localVideo.play().catch(() => {});
 
       peer = new Peer(ROOM_ID, PEER_CONFIG);
 
@@ -279,7 +438,6 @@
       rawStream = null;
     }
     rawVideo.srcObject = null;
-    localVideo.srcObject = null;
 
     if (peer) {
       try { peer.destroy(); } catch (_) {}
@@ -291,6 +449,46 @@
     infoText.textContent = "Transmisia este oprită. Room ID: " + ROOM_ID;
   }
 
+  btnAiCut.addEventListener("click", () => {
+    aiCutActive = !aiCutActive;
+    btnAiCut.textContent = aiCutActive ? "✂️ AI Cut ON" : "✂️ AI Cut OFF";
+    btnAiCut.classList.toggle("on", aiCutActive);
+    if (aiCutActive) initMediaPipe();
+  });
+
+  btnBgClub.addEventListener("click", () => {
+    bgMode = "club";
+    markBgButton(btnBgClub);
+  });
+
+  btnUploadFoto.addEventListener("click", () => fileFoto.click());
+  fileFoto.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const img = new Image();
+    img.onload = () => {
+      customBgImage = img;
+      bgMode = "foto";
+      markBgButton(btnUploadFoto);
+    };
+    img.src = URL.createObjectURL(f);
+  });
+
+  btnUploadVideo.addEventListener("click", () => fileVideo.click());
+  fileVideo.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    bgVideoElem.src = URL.createObjectURL(f);
+    bgVideoElem.loop = true;
+    bgVideoElem.muted = true;
+    bgVideoElem.play().catch(() => {});
+    customBgVideo = bgVideoElem;
+    bgMode = "video";
+    markBgButton(btnUploadVideo);
+  });
+
+  window.addEventListener("resize", syncStageOrientation);
+  window.addEventListener("orientationchange", syncStageOrientation);
   btnStart.addEventListener("click", startLive);
   btnFlip.addEventListener("click", flipCamera);
   btnStop.addEventListener("click", stopLive);
