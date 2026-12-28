@@ -36,7 +36,7 @@
     <span class="badge" id="peerBadge">Peer: oprit</span>
     <span class="badge" id="liveBadge">OFFLINE</span>
     <span class="badge">👁 <span id="viewersCount">0</span></span>
-    <span class="badge">🎙 <span id="guestsCount">0</span>/5</span>
+    <span class="badge">🎙 <span id="guestsCount">0</span>/6</span>
   </div>
 
   <div class="box" id="stageBox">
@@ -67,7 +67,7 @@
 <script>
 (function () {
   const ROOM_ID = "djcioko-onlinechat-live";
-  const MAX_GUESTS = 5;
+  const MAX_GUESTS = 6;
   const TURN_CONFIG = {
     urls: [
       "turn:AICI_SERVERUL_TURN:3478?transport=udp",
@@ -140,6 +140,8 @@
 
   const activeCalls = new Set();
   const guestEntriesByCall = new Map();
+  const guestDataByPeerId = new Map(); // peerId invitat -> conexiune de date (semnalizare mesh)
+  const callPeerId = new Map(); // apel media -> peerId invitat
 
   function getSourceSize() {
     const vw = rawVideo.videoWidth || 0;
@@ -204,6 +206,20 @@
     guestsCount.textContent = String(guestEntriesByCall.size);
   }
 
+  // --- Semnalizare mesh: gazda le spune invitatilor cine e deja in camera ---
+  function broadcastToGuests(msg, exceptPeerId) {
+    for (const [pid, conn] of guestDataByPeerId.entries()) {
+      if (pid === exceptPeerId) continue;
+      try { if (conn && conn.open) conn.send(msg); } catch (_) {}
+    }
+  }
+
+  function handleGuestGone(peerId) {
+    if (!peerId || !guestDataByPeerId.has(peerId)) return;
+    guestDataByPeerId.delete(peerId);
+    broadcastToGuests({ type: "peer-left", peerId: peerId }, null);
+  }
+
   async function toggleGuestFullscreen(card, btn, tile) {
     const alreadyFocused = card.classList.contains("focused");
     document.querySelectorAll(".guest-card.focused").forEach((el) => {
@@ -236,9 +252,12 @@
   }
 
   function closeGuestManually(call) {
+    const pid = callPeerId.get(call) || call.peer || null;
     removeGuestTile(call);
     activeCalls.delete(call);
+    callPeerId.delete(call);
     try { call.close(); } catch (_) {}
+    handleGuestGone(pid);
     refreshCounters();
   }
 
@@ -256,6 +275,7 @@
       } catch (_) {}
       entry.card.remove();
       guestEntriesByCall.delete(call);
+      callPeerId.delete(call);
     }
     refreshCounters();
   }
@@ -495,6 +515,7 @@
     if (!peer || peer.destroyed || !broadcastStream) return;
     const call = peer.call(targetPeerId, broadcastStream);
     if (!call) return;
+    callPeerId.set(call, targetPeerId);
     activeCalls.add(call);
     refreshCounters();
 
@@ -531,15 +552,36 @@
 
       peer.on("connection", (conn) => {
         conn.on("data", (msg) => {
-          if (msg && msg.action === "requestStream" && conn.peer) {
+          if (!msg) return;
+          const isJoin = msg.type === "join" || msg.action === "guestJoin";
+          if (isJoin && conn.peer) {
+            const newPeerId = msg.peerId || conn.peer;
+            if (guestDataByPeerId.size >= MAX_GUESTS && !guestDataByPeerId.has(newPeerId)) {
+              try { if (conn.open) conn.send({ type: "room-full" }); } catch (_) {}
+              return;
+            }
+            const existingPeers = [...guestDataByPeerId.keys()].filter((p) => p !== newPeerId);
+            guestDataByPeerId.set(newPeerId, conn);
+            // 1) invitatului nou ii trimitem lista celorlalti -> el ii suna pe toti
+            try {
+              if (conn.open) conn.send({ type: "welcome", hostId: ROOM_ID, peers: existingPeers });
+            } catch (_) {}
+            // 2) celorlalti le spunem ca a venit cineva nou -> asteapta apelul lui
+            broadcastToGuests({ type: "peer-joined", peerId: newPeerId }, newPeerId);
+            infoText.textContent = "Invitat conectat: " + newPeerId + " | Total invitati: " + guestDataByPeerId.size;
+          } else if (msg.action === "requestStream" && conn.peer) {
             sendStreamToPeer(conn.peer);
           }
         });
+        const onGone = () => handleGuestGone(conn.peer);
+        conn.on("close", onGone);
+        conn.on("error", onGone);
       });
 
       peer.on("call", (call) => {
         if (!broadcastStream) return;
         call.answer(broadcastStream);
+        callPeerId.set(call, call.peer);
         activeCalls.add(call);
         refreshCounters();
 
@@ -584,6 +626,9 @@
       rafId = null;
     }
     latestMask = null;
+    broadcastToGuests({ type: "host-stopped" }, null);
+    guestDataByPeerId.clear();
+    callPeerId.clear();
     clearAllGuestTiles();
 
     for (const call of [...activeCalls]) {
