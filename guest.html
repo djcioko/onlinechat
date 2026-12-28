@@ -21,12 +21,15 @@
   button.stop{background:#c1392b}
   button:disabled{opacity:.5;cursor:not-allowed}
   .info{font-size:12px;color:#9bb6c9;text-align:center;max-width:440px}
+  #extraGuests{display:grid;grid-template-columns:1fr 1fr;gap:12px;width:100%;max-width:440px}
+  #extraGuests .cam-card{aspect-ratio:4/3}
 </style>
 </head>
 <body>
   <div class="top">
     <span class="badge">DJCIOKO GUEST CALL</span>
     <span class="badge" id="statusBadge">DECONECTAT</span>
+    <span class="badge">👥 <span id="countBadge">1</span></span>
   </div>
 
   <div class="grid">
@@ -39,6 +42,7 @@
       <video id="hostRemoteVideo" autoplay playsinline></video>
     </div>
   </div>
+  <div id="extraGuests"></div>
 
   <div class="controls">
     <button id="btnJoin" type="button">🎥 Intră în apel</button>
@@ -74,7 +78,9 @@
 
   const guestLocalVideo = document.getElementById("guestLocalVideo");
   const hostRemoteVideo = document.getElementById("hostRemoteVideo");
+  const extraGuests = document.getElementById("extraGuests");
   const statusBadge = document.getElementById("statusBadge");
+  const countBadge = document.getElementById("countBadge");
   const infoText = document.getElementById("infoText");
   const btnJoin = document.getElementById("btnJoin");
   const btnMic = document.getElementById("btnMic");
@@ -84,9 +90,20 @@
   let localStream = null;
   let peer = null;
   let dataConn = null;
-  let mediaCall = null;
+  let myId = null;
   let micEnabled = true;
   let camEnabled = true;
+  let leaving = false;
+
+  const mediaCalls = new Map();
+  const guestCards = new Map();
+
+  function refreshCount() {
+    let n = 1;
+    if (hostRemoteVideo.srcObject) n++;
+    n += guestCards.size;
+    countBadge.textContent = String(n);
+  }
 
   function setConnectedState(connected, text) {
     statusBadge.textContent = connected ? "ÎN APEL" : "DECONECTAT";
@@ -98,8 +115,92 @@
     if (text) infoText.textContent = text;
   }
 
+  function getGuestVideo(peerId) {
+    let entry = guestCards.get(peerId);
+    if (entry) return entry.video;
+    const card = document.createElement("div");
+    card.className = "cam-card";
+    const label = document.createElement("span");
+    label.className = "cam-label";
+    label.textContent = "Invitat " + (peerId || "").slice(-4);
+    const video = document.createElement("video");
+    video.autoplay = true;
+    video.playsInline = true;
+    card.appendChild(label);
+    card.appendChild(video);
+    extraGuests.appendChild(card);
+    entry = { card, video };
+    guestCards.set(peerId, entry);
+    refreshCount();
+    return video;
+  }
+
+  function removeGuestVideo(peerId) {
+    const entry = guestCards.get(peerId);
+    if (!entry) return;
+    try { entry.video.srcObject = null; } catch (_) {}
+    entry.card.remove();
+    guestCards.delete(peerId);
+    refreshCount();
+  }
+
+  function attachStream(peerId, remoteStream) {
+    const target = peerId === ROOM_ID ? hostRemoteVideo : getGuestVideo(peerId);
+    target.srcObject = remoteStream;
+    target.play().catch(() => {});
+    setConnectedState(true, "Ești în live: te vezi cu gazda și cu ceilalți invitați.");
+    refreshCount();
+  }
+
+  function closeCallTo(peerId) {
+    const call = mediaCalls.get(peerId);
+    if (call) {
+      mediaCalls.delete(peerId);
+      try { call.close(); } catch (_) {}
+    }
+    if (peerId === ROOM_ID) {
+      hostRemoteVideo.srcObject = null;
+    } else {
+      removeGuestVideo(peerId);
+    }
+    refreshCount();
+  }
+
+  function registerCall(peerId, call) {
+    if (!call || !peerId) return;
+    const old = mediaCalls.get(peerId);
+    if (old && old !== call) {
+      try { old.close(); } catch (_) {}
+    }
+    mediaCalls.set(peerId, call);
+    call.on("stream", (remoteStream) => attachStream(peerId, remoteStream));
+    call.on("close", () => {
+      if (mediaCalls.get(peerId) === call) mediaCalls.delete(peerId);
+      if (peerId === ROOM_ID) {
+        hostRemoteVideo.srcObject = null;
+        refreshCount();
+        if (!leaving) leaveCall();
+      } else {
+        removeGuestVideo(peerId);
+      }
+    });
+    call.on("error", () => {
+      if (peerId !== ROOM_ID) closeCallTo(peerId);
+    });
+  }
+
+  function callPeer(peerId) {
+    if (!peer || peer.destroyed || !localStream || !peerId || peerId === myId) return;
+    if (mediaCalls.has(peerId)) return;
+    try {
+      const call = peer.call(peerId, localStream);
+      registerCall(peerId, call);
+    } catch (_) {}
+  }
+
   async function joinCall() {
     try {
+      leaving = false;
       setConnectedState(false, "Se pornesc camera și microfonul...");
       localStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
@@ -114,32 +215,40 @@
 
       peer = new Peer(undefined, PEER_CONFIG);
 
-      peer.on("open", (myId) => {
-        infoText.textContent = "Conectare la cameră (" + ROOM_ID + ")...";
+      peer.on("open", (id) => {
+        myId = id;
+        infoText.textContent = "Conectare la gazdă (" + ROOM_ID + ")...";
         dataConn = peer.connect(ROOM_ID, { reliable: true });
         dataConn.on("open", () => {
-          try { dataConn.send({ action: "guestJoin", peerId: myId }); } catch (_) {}
+          try { dataConn.send({ type: "join", action: "guestJoin", peerId: myId }); } catch (_) {}
         });
-
-        mediaCall = peer.call(ROOM_ID, localStream);
-        if (mediaCall) {
-          mediaCall.on("stream", (remoteStream) => {
-            hostRemoteVideo.srcObject = remoteStream;
-            hostRemoteVideo.play().catch(() => {});
-            setConnectedState(true, "Ești conectat în apel cu gazda.");
-          });
-          mediaCall.on("close", () => leaveCall());
-          mediaCall.on("error", () => leaveCall());
-        }
+        dataConn.on("data", (msg) => {
+          if (!msg) return;
+          if (msg.type === "welcome" && Array.isArray(msg.peers)) {
+            for (const pid of msg.peers) callPeer(pid);
+            if (msg.peers.length) {
+              infoText.textContent = "Te conectezi la " + msg.peers.length + " invitat(i) din live...";
+            }
+          } else if (msg.type === "peer-joined") {
+            infoText.textContent = "Un invitat nou a intrat în live.";
+          } else if (msg.type === "peer-left" && msg.peerId) {
+            closeCallTo(msg.peerId);
+            infoText.textContent = "Un invitat a ieșit din live.";
+          } else if (msg.type === "room-full") {
+            infoText.textContent = "Live-ul este plin (6 invitați). Încearcă mai târziu.";
+            leaveCall();
+          } else if (msg.type === "host-stopped") {
+            leaveCall();
+          }
+        });
+        dataConn.on("close", () => { if (!leaving) leaveCall(); });
+        callPeer(ROOM_ID);
         setConnectedState(true, "Aștepți răspunsul gazdei...");
       });
 
       peer.on("call", (incoming) => {
-        incoming.answer(localStream);
-        incoming.on("stream", (remoteStream) => {
-          hostRemoteVideo.srcObject = remoteStream;
-          hostRemoteVideo.play().catch(() => {});
-        });
+        try { incoming.answer(localStream); } catch (_) {}
+        registerCall(incoming.peer, incoming);
       });
 
       peer.on("error", (err) => {
@@ -170,10 +279,10 @@
   }
 
   function leaveCall() {
-    if (mediaCall) {
-      try { mediaCall.close(); } catch (_) {}
-      mediaCall = null;
-    }
+    leaving = true;
+    for (const pid of [...mediaCalls.keys()]) closeCallTo(pid);
+    mediaCalls.clear();
+    for (const pid of [...guestCards.keys()]) removeGuestVideo(pid);
     if (dataConn) {
       try { dataConn.close(); } catch (_) {}
       dataConn = null;
@@ -188,8 +297,10 @@
       }
       localStream = null;
     }
+    myId = null;
     guestLocalVideo.srcObject = null;
     hostRemoteVideo.srcObject = null;
+    refreshCount();
     setConnectedState(false, "Ai ieșit din apel.");
   }
 
